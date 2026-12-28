@@ -6,13 +6,13 @@ LLM analysis → rename → route (auto-file or ask user).
 """
 
 import logging
-import shutil
 from pathlib import Path
 
 from src.config import Settings
 from src.file_ops import (
     build_new_filename,
     move_file,
+    normalize_category_path,
     scan_categories,
     wait_for_stable_file,
 )
@@ -97,18 +97,17 @@ async def process_file(
 
         metadata = await analyze_with_llm(text, categories, **llm_kwargs)
 
-        # 7. Rename file
+        # 7. Compute target filename (avoid overwriting existing files in pending/)
         new_filename = build_new_filename(metadata)
-        new_path = pdf_path.parent / new_filename
-        if pdf_path != new_path:
-            shutil.move(str(pdf_path), str(new_path))
-            pdf_path = new_path
-            logger.info("File renamed: %s → %s", original_name, new_filename)
 
         # 8. Route: auto-file or ask user
         if not metadata.is_new_category:
-            # Existing category → move directly.
-            target_dir = settings.archive_dir / metadata.suggested_category
+            # Existing category → validate path and move directly to archive.
+            target_cat, target_dir = normalize_category_path(
+                metadata.suggested_category,
+                settings.archive_dir,
+                settings.blacklist,
+            )
             dest = move_file(pdf_path, target_dir, new_filename)
             final_name = dest.name if isinstance(dest, Path) else new_filename
             if store is not None:
@@ -118,33 +117,37 @@ async def process_file(
                     filename=final_name,
                     original_filename=original_name,
                     status="auto_filed",
-                    category=metadata.suggested_category,
-                    message=f"Auto-filed into {metadata.suggested_category}",
+                    category=target_cat,
+                    message=f"Auto-filed into {target_cat}",
                     text_excerpt=text[:2000],
                     metadata=metadata,
                 )
             await notifier.send_auto_filed(
-                final_name, metadata.suggested_category
+                final_name, target_cat
             )
             logger.info(
                 "Auto-filed: %s → %s",
                 final_name,
-                metadata.suggested_category,
+                target_cat,
             )
         else:
-            # New category → already in pending, just ask user.
-            pending_decisions[new_filename] = metadata
+            # New category → rename collision-safely inside pending/, then ask user.
+            if pdf_path.name != new_filename:
+                pdf_path = move_file(pdf_path, pdf_path.parent, new_filename)
+                logger.info("File renamed: %s → %s", original_name, pdf_path.name)
+            final_name = pdf_path.name
+            pending_decisions[final_name] = metadata
             if store is not None:
                 if isinstance(preview_bytes, (bytes, bytearray)):
                     store.cache_preview_bytes(pdf_path, bytes(preview_bytes))
                 await store.add_pending(
-                    new_filename,
+                    final_name,
                     metadata,
                     original_filename=original_name,
                     text_excerpt=text[:2000],
                 )
                 await store.record_activity(
-                    filename=new_filename,
+                    filename=final_name,
                     original_filename=original_name,
                     status="pending",
                     category=metadata.suggested_category,
@@ -153,11 +156,11 @@ async def process_file(
                     metadata=metadata,
                 )
             await notifier.send_decision_request(
-                new_filename, metadata, preview_bytes
+                final_name, metadata, preview_bytes
             )
             logger.info(
                 "User decision requested for: %s (suggested: %s)",
-                new_filename,
+                final_name,
                 metadata.suggested_category,
             )
 

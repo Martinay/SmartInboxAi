@@ -103,3 +103,115 @@ async def test_process_file_new_category(
 
     # 3. Decision requested
     mock_notifier.send_decision_request.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch("src.pipeline.wait_for_stable_file", return_value=True)
+@patch("src.pipeline.has_text", return_value=True)
+@patch("src.pipeline.extract_text", return_value="Some text")
+@patch("src.pipeline.generate_preview", return_value=b"jpeg")
+@patch("src.pipeline.scan_categories", return_value=["Finance"])
+@patch("src.pipeline.analyze_with_llm")
+async def test_auto_file_does_not_overwrite_existing_pending_file(
+    mock_llm, mock_scan, mock_preview, mock_extract, mock_has_text, mock_wait,
+    mock_settings, mock_notifier, mock_metadata, tmp_path
+):
+    """Auto-filing must not rename through pending/ and overwrite a waiting file."""
+    existing_pending = tmp_path / "pending" / "2024-01-01_Test.pdf"
+    existing_pending.write_text("existing pending")
+
+    mock_llm.return_value = mock_metadata
+    pdf_path = tmp_path / "inbox" / "original.pdf"
+    pdf_path.write_text("new pdf content")
+
+    await process_file(pdf_path, mock_settings, mock_notifier, {})
+
+    assert existing_pending.read_text() == "existing pending"
+    dest_path = tmp_path / "archive" / "Finance" / "2024-01-01_Test.pdf"
+    assert dest_path.read_text() == "new pdf content"
+
+
+@pytest.mark.asyncio
+@patch("src.pipeline.wait_for_stable_file", return_value=True)
+@patch("src.pipeline.has_text", return_value=True)
+@patch("src.pipeline.extract_text", return_value="Some text")
+@patch("src.pipeline.generate_preview", return_value=b"jpeg")
+@patch("src.pipeline.scan_categories", return_value=[])
+@patch("src.pipeline.analyze_with_llm")
+async def test_pending_rename_collision_preserves_both_files(
+    mock_llm, mock_scan, mock_preview, mock_extract, mock_has_text, mock_wait,
+    mock_settings, mock_notifier, mock_metadata, tmp_path
+):
+    """Pending rename must use collision-safe naming and keep both metadata entries."""
+    existing_pending = tmp_path / "pending" / "2024-01-01_Test.pdf"
+    existing_pending.write_text("existing pending")
+    existing_meta = mock_metadata.model_copy(update={"suggested_category": "OldCat", "is_new_category": True})
+    pending_decisions = {"2024-01-01_Test.pdf": existing_meta}
+
+    new_meta = mock_metadata.model_copy(update={"suggested_category": "NewCat", "is_new_category": True})
+    mock_llm.return_value = new_meta
+    pdf_path = tmp_path / "inbox" / "original.pdf"
+    pdf_path.write_text("new pdf content")
+
+    await process_file(pdf_path, mock_settings, mock_notifier, pending_decisions)
+
+    assert existing_pending.read_text() == "existing pending"
+    assert pending_decisions["2024-01-01_Test.pdf"] == existing_meta
+
+    renamed_new = tmp_path / "pending" / "2024-01-01_Test_1.pdf"
+    assert renamed_new.read_text() == "new pdf content"
+    assert pending_decisions["2024-01-01_Test_1.pdf"] == new_meta
+    mock_notifier.send_decision_request.assert_called_once_with(
+        "2024-01-01_Test_1.pdf", new_meta, b"jpeg"
+    )
+
+
+@pytest.mark.asyncio
+@patch("src.pipeline.wait_for_stable_file", return_value=True)
+@patch("src.pipeline.has_text", return_value=True)
+@patch("src.pipeline.extract_text", return_value="Some text")
+@patch("src.pipeline.generate_preview", return_value=b"jpeg")
+@patch("src.pipeline.scan_categories", return_value=["Finance"])
+@patch("src.pipeline.analyze_with_llm")
+async def test_auto_file_rejects_traversal_category_to_error(
+    mock_llm, mock_scan, mock_preview, mock_extract, mock_has_text, mock_wait,
+    mock_settings, mock_notifier, mock_metadata, tmp_path
+):
+    """Traversal category paths must be rejected and moved safely to error_dir."""
+    mock_llm.return_value = mock_metadata.model_copy(
+        update={"suggested_category": "../../tmp/escape", "is_new_category": False}
+    )
+    pdf_path = tmp_path / "inbox" / "original.pdf"
+    pdf_path.write_text("pdf content")
+
+    await process_file(pdf_path, mock_settings, mock_notifier, {})
+
+    assert not (tmp_path.parent / "tmp" / "escape").exists()
+    assert (tmp_path / "error" / "original.pdf").read_text() == "pdf content"
+    mock_notifier.send_error.assert_called_once()
+    mock_notifier.send_auto_filed.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch("src.pipeline.wait_for_stable_file", return_value=True)
+@patch("src.pipeline.has_text", return_value=True)
+@patch("src.pipeline.extract_text", return_value="Some text")
+@patch("src.pipeline.generate_preview", return_value=b"jpeg")
+@patch("src.pipeline.scan_categories", return_value=["Finance"])
+@patch("src.pipeline.analyze_with_llm")
+async def test_auto_file_leading_slash_stays_in_archive(
+    mock_llm, mock_scan, mock_preview, mock_extract, mock_has_text, mock_wait,
+    mock_settings, mock_notifier, mock_metadata, tmp_path
+):
+    """A leading slash in suggested_category must stay inside archive_dir."""
+    mock_llm.return_value = mock_metadata.model_copy(
+        update={"suggested_category": "/Finance", "is_new_category": False}
+    )
+    pdf_path = tmp_path / "inbox" / "original.pdf"
+    pdf_path.write_text("pdf content")
+
+    await process_file(pdf_path, mock_settings, mock_notifier, {})
+
+    dest_path = tmp_path / "archive" / "Finance" / "2024-01-01_Test.pdf"
+    assert dest_path.read_text() == "pdf content"
+    mock_notifier.send_auto_filed.assert_called_once_with("2024-01-01_Test.pdf", "Finance")

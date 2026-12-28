@@ -279,10 +279,16 @@ async def wait_for_stable_file(
 
 def build_new_filename(metadata: DocumentMetadata) -> str:
     """Build ``{YYYY}-{MM}-{DD}_{Title}.pdf`` from *metadata*."""
+    def _clean_part(value: str) -> str:
+        return "".join(c for c in value if c.isalnum())
+
+    year = _clean_part(metadata.year) or "0000"
+    month = _clean_part(metadata.month) or "00"
+    day = _clean_part(metadata.day) or "00"
     safe_title = "".join(
         c if c.isalnum() or c == "_" else "_" for c in metadata.title
-    ).strip("_")
-    return f"{metadata.year}-{metadata.month}-{metadata.day}_{safe_title}.pdf"
+    ).strip("_") or "Document"
+    return f"{year}-{month}-{day}_{safe_title}.pdf"
 
 
 def move_file(src: Path, dest_dir: Path, filename: str) -> Path:

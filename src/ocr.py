@@ -8,6 +8,7 @@ import asyncio
 import io
 import logging
 import shutil
+import uuid
 from pathlib import Path
 
 from pdf2image import convert_from_path
@@ -34,26 +35,31 @@ async def run_ocr(pdf_path: Path) -> Path:
 
     Returns the path to the (now OCR'd) file.
     """
-    output_path = pdf_path.with_suffix(".ocr.pdf")
+    output_path = pdf_path.parent / f".{pdf_path.stem}.{uuid.uuid4().hex}.ocr.pdf"
 
-    process = await asyncio.create_subprocess_exec(
-        "ocrmypdf",
-        "-l",
-        "eng+deu",
-        "--skip-text",
-        str(pdf_path),
-        str(output_path),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, stderr = await process.communicate()
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "ocrmypdf",
+            "-l",
+            "eng+deu",
+            "--skip-text",
+            str(pdf_path),
+            str(output_path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await process.communicate()
 
-    if process.returncode != 0:
-        error_msg = stderr.decode().strip() if stderr else "Unknown OCR error"
-        raise RuntimeError(f"OCR failed for {pdf_path.name}: {error_msg}")
+        if process.returncode != 0:
+            error_msg = stderr.decode().strip() if stderr else "Unknown OCR error"
+            raise RuntimeError(f"OCR failed for {pdf_path.name}: {error_msg}")
 
-    # Replace original with OCR'd version.
-    shutil.move(str(output_path), str(pdf_path))
+        # Replace original with OCR'd version.
+        shutil.move(str(output_path), str(pdf_path))
+    except BaseException:
+        output_path.unlink(missing_ok=True)
+        raise
+
     logger.info("OCR completed for %s", pdf_path.name)
     return pdf_path
 

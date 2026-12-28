@@ -74,6 +74,19 @@ def test_build_new_filename() -> None:
     filename = build_new_filename(metadata)
     assert filename == "2024-05-31_My_Special_Doc.pdf"
 
+    # Path separators and traversal in date fields are stripped; empty title falls back
+    unsafe_metadata = DocumentMetadata(
+        year="../2024/",
+        month="05/..",
+        day="3/1",
+        title="///",
+        suggested_category="Misc",
+        is_new_category=False,
+        alternative_1="A",
+        alternative_2="B",
+    )
+    assert build_new_filename(unsafe_metadata) == "2024-05-31_Document.pdf"
+
 
 def test_move_file(tmp_path: Path) -> None:
     """Ensure move_file moves the file and handles name collisions."""

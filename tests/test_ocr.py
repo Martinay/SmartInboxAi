@@ -73,6 +73,62 @@ async def test_run_ocr_failure(mock_exec) -> None:
         await run_ocr(Path("test.pdf"))
 
 
+@pytest.mark.asyncio
+@patch("src.ocr.asyncio.create_subprocess_exec")
+async def test_run_ocr_uses_unique_hidden_temp_file(mock_exec, tmp_path: Path) -> None:
+    """run_ocr must not collide with an existing <stem>.ocr.pdf file."""
+    pdf_path = tmp_path / "doc.pdf"
+    pdf_path.write_bytes(b"%PDF-orig")
+    decoy_ocr = tmp_path / "doc.ocr.pdf"
+    decoy_ocr.write_bytes(b"%PDF-decoy")
+
+    async def fake_exec(*args, **kwargs):
+        output_arg = Path(args[-1])
+        assert output_arg != decoy_ocr
+        assert output_arg.parent == tmp_path
+        assert output_arg.name.startswith(".doc.")
+        assert output_arg.name.endswith(".ocr.pdf")
+        output_arg.write_bytes(b"%PDF-new-ocr")
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"", b"")
+        proc.returncode = 0
+        return proc
+
+    mock_exec.side_effect = fake_exec
+
+    await run_ocr(pdf_path)
+
+    assert decoy_ocr.read_bytes() == b"%PDF-decoy"
+    assert pdf_path.read_bytes() == b"%PDF-new-ocr"
+
+
+@pytest.mark.asyncio
+@patch("src.ocr.asyncio.create_subprocess_exec")
+async def test_run_ocr_cleans_up_temp_file_on_failure(mock_exec, tmp_path: Path) -> None:
+    """Partial OCR output must be deleted when ocrmypdf fails."""
+    pdf_path = tmp_path / "doc.pdf"
+    pdf_path.write_bytes(b"%PDF-orig")
+    created_temp: list[Path] = []
+
+    async def fake_exec(*args, **kwargs):
+        output_arg = Path(args[-1])
+        output_arg.write_bytes(b"partial")
+        created_temp.append(output_arg)
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"", b"boom")
+        proc.returncode = 1
+        return proc
+
+    mock_exec.side_effect = fake_exec
+
+    with pytest.raises(RuntimeError, match="OCR failed"):
+        await run_ocr(pdf_path)
+
+    assert len(created_temp) == 1
+    assert not created_temp[0].exists()
+    assert pdf_path.read_bytes() == b"%PDF-orig"
+
+
 @patch("src.ocr.convert_from_path")
 def test_generate_preview(mock_convert) -> None:
     """Ensure generate_preview calls pdf2image and returns bytes."""

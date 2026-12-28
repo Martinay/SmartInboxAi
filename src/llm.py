@@ -137,7 +137,14 @@ def _match_category(value: str, categories: list[str]) -> str:
         return value
 
     def _normalise(s: str) -> str:
-        return s.lower().replace("_", " ").replace("-", " ").strip()
+        return (
+            s.replace("\\", "/")
+            .strip("/")
+            .lower()
+            .replace("_", " ")
+            .replace("-", " ")
+            .strip()
+        )
 
     norm_value = _normalise(value)
 
@@ -370,9 +377,8 @@ async def analyze_with_llm(
     metadata.alternative_1 = _match_category(metadata.alternative_1, categories)
     metadata.alternative_2 = _match_category(metadata.alternative_2, categories)
 
-    # Ensure existing folders are never misclassified as new.
-    if categories and metadata.suggested_category in categories:
-        metadata.is_new_category = False
+    # Enforce consistency with existing categories in both directions.
+    metadata.is_new_category = metadata.suggested_category not in categories
 
     logger.info("LLM analysis completed: %s", metadata.model_dump())
     return metadata
