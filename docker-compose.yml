@@ -12,3 +12,4 @@ services:
       - ./archive:/app/archive
       - ./pending:/app/pending
       - ./error:/app/error
+      - ./data:/app/data

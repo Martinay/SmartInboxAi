@@ -1,15 +1,17 @@
 # SmartInboxAI
 
-Automated Document Management System (DMS) for NAS systems. Monitors an inbox folder for new PDFs, performs OCR, extracts metadata via AI, and automatically sorts documents – with ntfy push notifications for manual decisions.
+Automated Document Management System (DMS) for NAS systems. Monitors an inbox folder for new PDFs, performs OCR, extracts metadata via AI, and automatically sorts documents – with a built-in Web UI, self-improving correction memory, and ntfy push notifications for manual decisions.
 
 ## Features
 
+- **Web Frontend (Plain HTML, CSS & JS)** – Manage pending decisions, browse & search the archive, upload PDFs, inspect errors, and view/edit learned sorting rules directly at `http://localhost:8000`
+- **Self-Improving File Correction** – Fix wrongly moved files in a couple of clicks; SmartInboxAI distills a reusable sorting rule and applies it to similar future documents
 - **Asynchronous File Monitoring** – Processes existing PDFs at startup and reacts to new PDFs in the inbox folder
 - **OCR (German & English)** – Recognizes text in scanned documents via OCRmyPDF
-- **AI-Powered Analysis** – Extracts date, title, and category using GPT-4o-mini
+- **AI-Powered Analysis** – Extracts date, title, and category using GPT-4o-mini (or any LiteLLM model)
 - **Dynamic Categories** – Automatically reads folder structure from the archive
 - **ntfy Notifications** – Push messages with preview images and action buttons via a local ntfy server
-- **FastAPI Webhook** – Receives decisions via HTTP callback, secured with a Secret Token
+- **FastAPI Webhook & REST API** – Receives decisions via HTTP callback and powers the frontend, secured with `SECRET_TOKEN`
 
 ## Quick Start
 
@@ -37,6 +39,7 @@ docker run -d \
   -v /path/to/archive:/app/archive \
   -v /path/to/pending:/app/pending \
   -v /path/to/error:/app/error \
+  -v /path/to/data:/app/data \
   --restart unless-stopped \
   smartinboxai
 ```
@@ -58,6 +61,7 @@ services:
       - /path/to/archive:/app/archive
       - /path/to/pending:/app/pending
       - /path/to/error:/app/error
+      - /path/to/data:/app/data
     restart: unless-stopped
 ```
 
@@ -73,6 +77,7 @@ docker compose up -d
 | `/app/archive` | Target archive with category subfolders |
 | `/app/pending` | Temporary storage for pending user decisions |
 | `/app/error` | Failed or rejected documents |
+| `/app/data` | Persistent state (`state.json` for pending state, activity history, learned correction rules) and cached page-1 previews |
 
 ## Environment Variables
 
@@ -86,6 +91,7 @@ docker compose up -d
 | `CALLBACK_BASE_URL` | Base URL for action button callbacks (e.g., `http://192.168.1.100:8000`) |
 | `WEBHOOK_PORT` | Port for the FastAPI server (default: `8000`) |
 | `IGNORE_FOLDERS` | Comma-separated list of folder names to ignore |
+| `DATA_DIR` | Optional. Directory for persistent state and preview cache (default: `/app/data`) |
 | `WATCHFILES_FORCE_POLLING` | Optional. Set to `true` to force polling mode. **Default: disabled** (uses native OS events / inotify to allow disks to sleep). Required on Windows and macOS host systems when running in Docker, as bind-mounts do not forward filesystem events across the OS boundary. |
 
 > [!NOTE]

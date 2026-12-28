@@ -15,6 +15,7 @@ from src.config import Settings
 from src.models import DocumentMetadata
 from src.pipeline import process_file
 from src.notifier import NtfyNotifier
+from src.store import StateStore
 
 logger = logging.getLogger("SmartInboxAI")
 
@@ -24,6 +25,8 @@ async def watch_inbox(
     notifier: NtfyNotifier,
     pending_decisions: dict[str, DocumentMetadata],
     stop_event: asyncio.Event,
+    *,
+    store: StateStore | None = None,
 ) -> None:
     """Watch ``settings.inbox_dir`` for new PDF files and process them."""
     logger.info("Starting monitoring of %s …", settings.inbox_dir)
@@ -77,7 +80,12 @@ async def watch_inbox(
 
     async def process(path: Path, original: tuple[int, int, int, int]) -> None:
         try:
-            await process_file(path, settings, notifier, pending_decisions)
+            if store is not None:
+                await process_file(
+                    path, settings, notifier, pending_decisions, store=store
+                )
+            else:
+                await process_file(path, settings, notifier, pending_decisions)
         finally:
             in_flight.discard(path)
             # Usually the pipeline moves the source out of the inbox. If it

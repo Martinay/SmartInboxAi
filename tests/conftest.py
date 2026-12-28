@@ -15,8 +15,9 @@ def mock_settings(tmp_path: Path) -> Settings:
     archive = tmp_path / "archive"
     pending = tmp_path / "pending"
     error = tmp_path / "error"
+    data = tmp_path / "data"
 
-    for d in (inbox, archive, pending, error):
+    for d in (inbox, archive, pending, error, data):
         d.mkdir(parents=True, exist_ok=True)
 
     return Settings(
@@ -29,6 +30,7 @@ def mock_settings(tmp_path: Path) -> Settings:
         archive_dir=archive,
         pending_dir=pending,
         error_dir=error,
+        data_dir=data,
         user_blacklist=frozenset({"ignore_me"}),
         file_stable_seconds=0,  # Fast tests
         file_stable_checks=1,

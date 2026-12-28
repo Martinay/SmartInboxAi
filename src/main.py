@@ -14,6 +14,7 @@ import uvicorn
 from src.config import load_settings
 from src.models import DocumentMetadata
 from src.notifier import NtfyNotifier
+from src.store import StateStore
 from src.watcher import watch_inbox
 from src.webhook import create_webhook_app
 
@@ -30,15 +31,17 @@ async def main() -> None:
     settings = load_settings()
 
     # Validate critical configuration.
-    if not settings.ntfy_url:
-        logger.error("NTFY_URL is not set!")
-        sys.exit(1)
     if not settings.secret_token:
         logger.error("SECRET_TOKEN is not set!")
         sys.exit(1)
+    if not settings.ntfy_url:
+        logger.warning(
+            "NTFY_URL is not set – push notifications disabled (Web UI remains active)."
+        )
     if not settings.callback_base_url:
-        logger.error("CALLBACK_BASE_URL is not set!")
-        sys.exit(1)
+        logger.warning(
+            "CALLBACK_BASE_URL is not set – ntfy action callbacks may not work."
+        )
     if not settings.llm_api_key:
         logger.warning("LLM_API_KEY is not set – LLM calls will fail.")
 
@@ -47,16 +50,35 @@ async def main() -> None:
     logger.info("Archive:   %s", settings.archive_dir)
     logger.info("Pending:   %s", settings.pending_dir)
     logger.info("Error:     %s", settings.error_dir)
-    logger.info("ntfy:      %s", settings.ntfy_url)
+    logger.info("Data:      %s", settings.data_dir)
+    logger.info("ntfy:      %s", settings.ntfy_url or "(disabled)")
     logger.info("Webhook:   :%d", settings.webhook_port)
     logger.info("Blacklist: %s", settings.blacklist)
 
-    # Shared mutable state for pending user decisions.
+    # Ensure working directories exist before restoring persisted state.
+    for d in (
+        settings.inbox_dir,
+        settings.archive_dir,
+        settings.pending_dir,
+        settings.error_dir,
+        settings.data_dir,
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # Shared mutable state for pending user decisions & persistent store.
     pending_decisions: dict[str, DocumentMetadata] = {}
+    store = StateStore(
+        settings.data_dir / "state.json",
+        settings.data_dir / "previews",
+        pending_decisions=pending_decisions,
+    )
+    restored = store.restore_persisted_pending(settings.pending_dir)
+    if restored:
+        logger.info("Restored %d pending decision(s) from state store.", restored)
 
     # Build the notifier and webhook app.
     notifier = NtfyNotifier(settings)
-    app = create_webhook_app(settings, pending_decisions)
+    app = create_webhook_app(settings, pending_decisions, store=store)
 
     # Configure uvicorn to run inside the existing event loop.
     config = uvicorn.Config(
@@ -72,7 +94,13 @@ async def main() -> None:
     try:
         await asyncio.gather(
             server.serve(),
-            watch_inbox(settings, notifier, pending_decisions, stop_event),
+            watch_inbox(
+                settings,
+                notifier,
+                pending_decisions,
+                stop_event,
+                store=store,
+            ),
         )
     except KeyboardInterrupt:
         logger.info("Shutting down SmartInboxAI…")

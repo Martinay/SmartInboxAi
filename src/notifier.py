@@ -98,6 +98,8 @@ class NtfyNotifier:
 
     async def send_auto_filed(self, filename: str, category: str) -> None:
         """Confirm that a file was automatically filed into an existing category."""
+        if not self._ntfy_url:
+            return
         message = (
             f"Datei {filename} erfolgreich nach "
             f"{category} verschoben."
@@ -125,6 +127,8 @@ class NtfyNotifier:
         preview_bytes: bytes,
     ) -> None:
         """Send a preview image with action buttons for user decision."""
+        if not self._ntfy_url:
+            return
         actions_header = self._build_actions_header(filename, metadata)
         message = (
             f"📄 Neuer Ordner vorgeschlagen\n\n"
@@ -178,6 +182,8 @@ class NtfyNotifier:
 
     async def send_error(self, filename: str, error_msg: str) -> None:
         """Notify the user about a processing error."""
+        if not self._ntfy_url:
+            return
         message = (
             f"Datei: {filename}\n"
             f"Fehler: {error_msg}\n\n"

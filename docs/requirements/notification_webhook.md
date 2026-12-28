@@ -130,4 +130,18 @@ Health-Check für Monitoring / Docker.
 
 ## State
 
-Pending Decisions werden in einem `dict[str, DocumentMetadata]` gespeichert (Dateiname → LLM-Metadaten). Dieser State ist in-memory only – ein Container-Neustart verliert offene Entscheidungen (Dateien bleiben in `/app/pending`).
+Pending Decisions, recent activity history, and learned correction rules are stored in `StateStore` and persisted atomically to `/app/data/state.json` (plus cached page-1 JPEG previews under `/app/data/previews/`). On startup, `restore_persisted_pending()` restores pending decisions whose PDFs still exist in `/app/pending`.
+
+## Web Frontend & REST API
+
+The FastAPI server also serves a plain HTML/CSS/JS frontend at `GET /` (assets under `/static/*`). All `/api/*` endpoints require `SECRET_TOKEN` via `Authorization: Bearer <token>`, `X-Secret-Token: <token>`, or `?token=<token>`:
+
+- `GET /api/dashboard` — counts, categories, pending decisions, inbox queue, recent activity, and errors
+- `GET /api/archive?q=&category=` — browse and filter archive PDFs
+- `POST /api/pending/{filename}/decide` — resolve a pending PDF (`create`, `alt1`, `alt2`, `custom`, `reject`) with optional rename and learning
+- `POST /api/archive/correct` — move/rename a wrongly filed archive PDF and optionally synthesize a learned rule
+- `GET /api/learning/rules`, `POST /api/learning/rules`, `DELETE /api/learning/rules/{rule_id}` — manage AI Memory rules
+- `POST /api/errors/action` — retry, manually file, or delete error PDFs
+- `POST /api/inbox/upload?filename=...` — raw binary PDF upload into `/app/inbox`
+- `GET /api/files/preview?source=&path=` — cached/generated page-1 JPEG preview
+- `GET /api/files/pdf?source=&path=` — inline PDF stream

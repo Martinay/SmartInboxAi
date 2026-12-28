@@ -10,16 +10,21 @@
 ## Project Layout
 ```
 src/
-├── main.py          # Entry point – wires uvicorn + file watcher
+├── main.py          # Entry point – wires uvicorn + file watcher + StateStore
 ├── config.py        # Settings dataclass, loaded from .env
 ├── watcher.py       # watchfiles-based inbox monitor
-├── pipeline.py      # Full document processing pipeline
+├── pipeline.py      # Full document processing pipeline (injects learned rules)
 ├── ocr.py           # OCR + preview generation
-├── llm.py           # LLM analysis via litellm
-├── models.py        # Pydantic data models
-├── file_ops.py      # File move / rename / cleanup helpers
+├── llm.py           # LLM analysis + correction rule synthesis via litellm
+├── models.py        # Pydantic data models & API payloads
+├── store.py         # Atomic JSON state store (pending, activity, rules, preview cache)
+├── file_ops.py      # Safe file move / rename / traversal guard / scan helpers
 ├── notifier.py      # NtfyNotifier – push notifications via ntfy
-└── webhook.py       # FastAPI app – receives ntfy action callbacks
+├── webhook.py       # FastAPI app – webhook callbacks, REST API & static frontend
+└── static/          # Plain HTML, CSS, and ES-module JS frontend
+    ├── index.html
+    ├── styles.css
+    └── app.js
 
 pyproject.toml       # uv project + dependencies
 Dockerfile           # python:3.12-slim + system deps + uv
@@ -32,8 +37,9 @@ docker-compose.yml   # Container definition with volume mounts + port
 |---|---|
 | `/app/inbox` | Watched directory – new scans land here |
 | `/app/archive` | Target archive with category subfolders |
-| `/app/pending` | Temp storage while awaiting user decision via ntfy |
+| `/app/pending` | Temp storage while awaiting user decision via ntfy / Web UI |
 | `/app/error` | Failed or rejected documents |
+| `/app/data` | Persistent JSON state (`state.json`) & cached JPEG previews |
 
 ## Exposed Ports
 | Port | Purpose |

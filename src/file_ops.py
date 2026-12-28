@@ -7,7 +7,9 @@ tested in isolation with ``tmp_path`` fixtures.
 import asyncio
 import logging
 import os
+import re
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.models import DocumentMetadata
@@ -30,14 +32,217 @@ def scan_categories(
 
     for dirpath, dirnames, _ in os.walk(archive_path):
         # In-place filter — prevents os.walk from descending.
-        dirnames[:] = [d for d in dirnames if d not in blacklist]
+        dirnames[:] = [
+            d for d in dirnames if d not in blacklist and not d.startswith(".")
+        ]
 
         rel = os.path.relpath(dirpath, archive_path)
         if rel != ".":
-            categories.append(rel)
+            categories.append(Path(rel).as_posix())
 
     categories.sort()
     return categories
+
+
+def normalize_category_path(
+    category: str,
+    archive_dir: Path,
+    blacklist: set[str] | frozenset[str],
+    *,
+    allow_empty: bool = False,
+) -> tuple[str, Path]:
+    """Validate and normalise a relative category path within *archive_dir*.
+
+    Raises :class:`ValueError` on traversal attempts, hidden segments,
+    null bytes, or blacklisted directory names.
+    """
+    if "\x00" in category:
+        raise ValueError("Invalid category path: null byte is not allowed.")
+
+    raw = category.replace("\\", "/").strip()
+    raw = re.sub(r"/+", "/", raw).strip("/")
+
+    archive_root = archive_dir.resolve()
+    if not raw:
+        if allow_empty:
+            return "", archive_root
+        raise ValueError("Category path must not be empty.")
+
+    parts: list[str] = []
+    for part in raw.split("/"):
+        cleaned = part.strip()
+        if not cleaned or cleaned in (".", ".."):
+            raise ValueError(f"Invalid category segment: {part!r}")
+        if cleaned.startswith("."):
+            raise ValueError(f"Hidden folder segments are not allowed: {part!r}")
+        if cleaned in blacklist:
+            raise ValueError(f"Category segment is blacklisted: {part!r}")
+        parts.append(cleaned)
+
+    rel = "/".join(parts)
+    resolved = (archive_root / rel).resolve()
+    if not resolved.is_relative_to(archive_root) or resolved == archive_root:
+        raise ValueError("Category path escapes the archive directory.")
+
+    return rel, resolved
+
+
+def sanitize_pdf_filename(filename: str) -> str:
+    """Validate and sanitise a single PDF filename (no path separators)."""
+    if "\x00" in filename:
+        raise ValueError("Invalid filename: null byte is not allowed.")
+
+    name = filename.strip()
+    if not name or "/" in name or "\\" in name:
+        raise ValueError("Filename must be a single name without path separators.")
+
+    if name.lower().endswith(".pdf"):
+        stem = name[:-4]
+    else:
+        stem = name
+
+    stem = stem.strip()
+    # Keep Unicode word characters, spaces, hyphens, underscores, and dots.
+    cleaned_chars = [
+        ch if (ch.isalnum() or ch in ("_", "-", " ", ".")) else "_"
+        for ch in stem
+    ]
+    cleaned = "".join(cleaned_chars)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned)
+    cleaned = re.sub(r"\s+", "_", cleaned).strip(" ._")
+
+    if not cleaned:
+        raise ValueError("Filename must contain at least one valid character.")
+
+    return f"{cleaned}.pdf"
+
+
+def resolve_safe_file(base_dir: Path, rel_path: str) -> Path:
+    """Resolve *rel_path* strictly inside *base_dir*, rejecting escapes."""
+    if "\x00" in rel_path:
+        raise ValueError("Invalid file path: null byte is not allowed.")
+
+    cleaned = rel_path.replace("\\", "/").strip().lstrip("/")
+    if not cleaned:
+        raise ValueError("File path must not be empty.")
+
+    base_root = base_dir.resolve()
+    resolved = (base_root / cleaned).resolve()
+    if not resolved.is_relative_to(base_root) or resolved == base_root:
+        raise ValueError("File path escapes the allowed directory.")
+    return resolved
+
+
+def scan_archive_files(
+    archive_path: Path,
+    blacklist: set[str] | frozenset[str],
+) -> list[dict]:
+    """List all PDF files under *archive_path*, newest first."""
+    results: list[dict] = []
+    if not archive_path.exists():
+        return results
+
+    archive_root = archive_path.resolve()
+    for dirpath, dirnames, filenames in os.walk(archive_root):
+        dirnames[:] = [
+            d for d in dirnames if d not in blacklist and not d.startswith(".")
+        ]
+        rel_dir = os.path.relpath(dirpath, archive_root)
+        category = "" if rel_dir == "." else Path(rel_dir).as_posix()
+
+        for fname in filenames:
+            if fname.startswith(".") or not fname.lower().endswith(".pdf"):
+                continue
+            full_path = Path(dirpath) / fname
+            try:
+                stat = full_path.stat()
+            except OSError:
+                continue
+            rel_path = f"{category}/{fname}" if category else fname
+            modified_at = datetime.fromtimestamp(
+                stat.st_mtime, tz=timezone.utc
+            ).isoformat()
+            results.append(
+                {
+                    "filename": fname,
+                    "category": category,
+                    "rel_path": rel_path,
+                    "size_bytes": stat.st_size,
+                    "modified_at": modified_at,
+                    "mtime": stat.st_mtime,
+                }
+            )
+
+    results.sort(key=lambda item: item["mtime"], reverse=True)
+    return results
+
+
+def scan_error_files(error_path: Path) -> list[dict]:
+    """List all PDF files in *error_path* with sibling ``.log`` details."""
+    results: list[dict] = []
+    if not error_path.exists():
+        return results
+
+    for entry in error_path.iterdir():
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        if entry.suffix.lower() != ".pdf":
+            continue
+        try:
+            stat = entry.stat()
+        except OSError:
+            continue
+
+        log_path = entry.with_suffix(".log")
+        error_message = ""
+        if log_path.is_file():
+            try:
+                error_message = log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                )[:4096].strip()
+            except OSError:
+                pass
+
+        modified_at = datetime.fromtimestamp(
+            stat.st_mtime, tz=timezone.utc
+        ).isoformat()
+        results.append(
+            {
+                "filename": entry.name,
+                "size_bytes": stat.st_size,
+                "modified_at": modified_at,
+                "mtime": stat.st_mtime,
+                "error_message": error_message,
+            }
+        )
+
+    results.sort(key=lambda item: item["mtime"], reverse=True)
+    return results
+
+
+def remove_dir_if_empty(target_dir: Path, archive_dir: Path) -> bool:
+    """Remove *target_dir* only if it is a strict subdir of *archive_dir* and empty.
+
+    Ignores macOS ``.DS_Store`` metadata files.
+    """
+    archive_root = archive_dir.resolve()
+    resolved = target_dir.resolve()
+    if not resolved.is_relative_to(archive_root) or resolved == archive_root:
+        return False
+    if not resolved.is_dir():
+        return False
+
+    try:
+        entries = list(resolved.iterdir())
+        if all(e.name == ".DS_Store" and e.is_file() for e in entries):
+            for e in entries:
+                e.unlink(missing_ok=True)
+            resolved.rmdir()
+            logger.info("Removed empty source folder: %s", resolved)
+            return True
+    except OSError as exc:
+        logger.warning("Could not remove empty directory %s: %s", resolved, exc)
+    return False
 
 
 async def wait_for_stable_file(

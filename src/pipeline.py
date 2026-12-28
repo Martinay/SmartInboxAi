@@ -20,6 +20,7 @@ from src.llm import analyze_with_llm
 from src.models import DocumentMetadata
 from src.ocr import extract_text, generate_preview, has_text, run_ocr
 from src.notifier import NtfyNotifier
+from src.store import StateStore
 
 logger = logging.getLogger("SmartInboxAI")
 
@@ -29,6 +30,8 @@ async def process_file(
     settings: Settings,
     notifier: NtfyNotifier,
     pending_decisions: dict[str, DocumentMetadata],
+    *,
+    store: StateStore | None = None,
 ) -> None:
     """Full processing pipeline for a single PDF file.
 
@@ -75,15 +78,24 @@ async def process_file(
         categories = scan_categories(settings.archive_dir, settings.blacklist)
         logger.info("Found categories: %d", len(categories))
 
-        # 6. LLM analysis
-        metadata = await analyze_with_llm(
-            text,
-            categories,
-            api_key=settings.llm_api_key,
-            model=settings.llm_model,
-            temperature=settings.llm_temperature,
-            max_text_chars=settings.max_text_chars,
-        )
+        # 6. LLM analysis (enriched with matching learned rules when available)
+        llm_kwargs: dict = {
+            "api_key": settings.llm_api_key,
+            "model": settings.llm_model,
+            "temperature": settings.llm_temperature,
+            "max_text_chars": settings.max_text_chars,
+        }
+        if store is not None:
+            relevant_rules = store.select_relevant_rules(text, categories)
+            if relevant_rules:
+                logger.info(
+                    "Applying %d learned rule(s) for %s",
+                    len(relevant_rules),
+                    original_name,
+                )
+                llm_kwargs["learned_rules"] = relevant_rules
+
+        metadata = await analyze_with_llm(text, categories, **llm_kwargs)
 
         # 7. Rename file
         new_filename = build_new_filename(metadata)
@@ -97,18 +109,49 @@ async def process_file(
         if not metadata.is_new_category:
             # Existing category → move directly.
             target_dir = settings.archive_dir / metadata.suggested_category
-            move_file(pdf_path, target_dir, new_filename)
+            dest = move_file(pdf_path, target_dir, new_filename)
+            final_name = dest.name if isinstance(dest, Path) else new_filename
+            if store is not None:
+                if isinstance(preview_bytes, (bytes, bytearray)) and isinstance(dest, Path):
+                    store.cache_preview_bytes(dest, bytes(preview_bytes))
+                await store.record_activity(
+                    filename=final_name,
+                    original_filename=original_name,
+                    status="auto_filed",
+                    category=metadata.suggested_category,
+                    message=f"Auto-filed into {metadata.suggested_category}",
+                    text_excerpt=text[:2000],
+                    metadata=metadata,
+                )
             await notifier.send_auto_filed(
-                new_filename, metadata.suggested_category
+                final_name, metadata.suggested_category
             )
             logger.info(
                 "Auto-filed: %s → %s",
-                new_filename,
+                final_name,
                 metadata.suggested_category,
             )
         else:
             # New category → already in pending, just ask user.
             pending_decisions[new_filename] = metadata
+            if store is not None:
+                if isinstance(preview_bytes, (bytes, bytearray)):
+                    store.cache_preview_bytes(pdf_path, bytes(preview_bytes))
+                await store.add_pending(
+                    new_filename,
+                    metadata,
+                    original_filename=original_name,
+                    text_excerpt=text[:2000],
+                )
+                await store.record_activity(
+                    filename=new_filename,
+                    original_filename=original_name,
+                    status="pending",
+                    category=metadata.suggested_category,
+                    message=f"Awaiting decision (suggested: {metadata.suggested_category})",
+                    text_excerpt=text[:2000],
+                    metadata=metadata,
+                )
             await notifier.send_decision_request(
                 new_filename, metadata, preview_bytes
             )
@@ -122,12 +165,22 @@ async def process_file(
         logger.error("Error processing %s: %s", original_name, exc)
 
         # Move to error directory and create log.
+        error_filename = original_name
         try:
             if pdf_path.exists():
                 error_file_path = move_file(pdf_path, settings.error_dir, pdf_path.name)
+                error_filename = error_file_path.name
                 log_path = error_file_path.with_suffix(".log")
                 log_path.write_text(f"Error processing {original_name}:\n{exc}", encoding="utf-8")
         except Exception as move_exc:
             logger.error("Could not move file to /error: %s", move_exc)
+
+        if store is not None:
+            await store.record_activity(
+                filename=error_filename,
+                original_filename=original_name,
+                status="error",
+                message=str(exc),
+            )
 
         await notifier.send_error(original_name, str(exc))

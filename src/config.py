@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 
 # Folders that are always excluded from category scanning.
 _SYSTEM_BLACKLIST: frozenset[str] = frozenset(
-    {"@eaDir", ".snapshot", "#recycle", ".DS_Store", "@tmp"}
+    {"@eaDir", ".snapshot", "#recycle", ".DS_Store", "@tmp", ".smartinbox"}
 )
 
 
@@ -36,6 +36,7 @@ class Settings:
     archive_dir: Path = Path("/app/archive")
     pending_dir: Path = Path("/app/pending")
     error_dir: Path = Path("/app/error")
+    data_dir: Path = Path("/app/data")
 
     # Blacklists
     system_blacklist: frozenset[str] = field(default_factory=lambda: _SYSTEM_BLACKLIST)
@@ -97,6 +98,11 @@ def load_settings() -> Settings:
         secret_token=_read_secret("SECRET_TOKEN"),
         callback_base_url=os.getenv("CALLBACK_BASE_URL", ""),
         webhook_port=int(os.getenv("WEBHOOK_PORT", "8000")),
+        inbox_dir=Path(os.getenv("INBOX_DIR", "/app/inbox")),
+        archive_dir=Path(os.getenv("ARCHIVE_DIR", "/app/archive")),
+        pending_dir=Path(os.getenv("PENDING_DIR", "/app/pending")),
+        error_dir=Path(os.getenv("ERROR_DIR", "/app/error")),
+        data_dir=Path(os.getenv("DATA_DIR", "/app/data")),
         user_blacklist=user_blacklist,
         llm_model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
     )

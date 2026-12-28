@@ -39,7 +39,7 @@ RUN uv sync --no-dev
 COPY src/ ./src/
 
 # Standardverzeichnisse erstellen (werden i.d.R. über Volumes gemountet)
-RUN mkdir -p /app/inbox /app/archive /app/pending /app/error
+RUN mkdir -p /app/inbox /app/archive /app/pending /app/error /app/data
 
 # FastAPI Webhook-Server Port
 EXPOSE 8000
