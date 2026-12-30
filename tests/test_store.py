@@ -124,3 +124,37 @@ async def test_preview_cache_roundtrip(tmp_path: Path) -> None:
     store.cache_preview_bytes(pdf_path, b"\xff\xd8\xff\xe0cached")
     loaded = await store.get_or_create_preview(pdf_path)
     assert loaded == b"\xff\xd8\xff\xe0cached"
+
+
+@pytest.mark.asyncio
+async def test_pubsub_notify_without_disk_io_and_close(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    store = StateStore(state_path, tmp_path / "previews")
+    q = store.subscribe()
+
+    new_version = store.notify_change("inbox")
+    assert new_version == 2
+    assert not state_path.exists()
+
+    event = q.get_nowait()
+    assert event == {"version": 2, "reason": "inbox"}
+
+    # Bounded queue drops oldest entry on overflow instead of raising
+    for i in range(40):
+        store.notify_change(f"burst-{i}")
+    assert q.qsize() == 32
+    oldest = q.get_nowait()
+    assert oldest is not None
+    assert oldest["reason"] == "burst-8"
+
+    # Closing wakes active subscribers with None and immediately marks new ones closed
+    store.close_subscribers()
+    items = []
+    while not q.empty():
+        items.append(q.get_nowait())
+    assert items[-1] is None
+
+    late_q = store.subscribe()
+    assert late_q.get_nowait() is None
+    store.unsubscribe(q)
+    store.unsubscribe(late_q)

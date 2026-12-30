@@ -100,6 +100,8 @@ async def watch_inbox(
                 completed[path] = signature
             else:
                 completed.pop(path, None)
+            if store is not None:
+                store.notify_change("inbox")
 
     def schedule(path: Path) -> None:
         path = path.absolute()
@@ -115,6 +117,8 @@ async def watch_inbox(
         task = asyncio.create_task(process(path, signature))
         tasks.add(task)
         task.add_done_callback(tasks.discard)
+        if store is not None:
+            store.notify_change("inbox")
 
     scanned = False
     async for changes in awatch(settings.inbox_dir, **watch_kwargs):

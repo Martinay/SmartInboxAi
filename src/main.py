@@ -77,8 +77,14 @@ async def main() -> None:
         logger.info("Restored %d pending decision(s) from state store.", restored)
 
     # Build the notifier and webhook app.
+    stop_event = asyncio.Event()
     notifier = NtfyNotifier(settings)
-    app = create_webhook_app(settings, pending_decisions, store=store)
+    app = create_webhook_app(
+        settings,
+        pending_decisions,
+        store=store,
+        stop_event=stop_event,
+    )
 
     # Configure uvicorn to run inside the existing event loop.
     config = uvicorn.Config(
@@ -86,10 +92,20 @@ async def main() -> None:
         host="0.0.0.0",
         port=settings.webhook_port,
         log_level="info",
+        timeout_graceful_shutdown=5,
     )
     server = uvicorn.Server(config)
 
-    stop_event = asyncio.Event()
+    # Wake active SSE streams immediately on SIGINT/SIGTERM so uvicorn exits cleanly.
+    loop = asyncio.get_running_loop()
+    orig_handle_exit = server.handle_exit
+
+    def _handle_exit(sig: int, frame: object) -> None:
+        loop.call_soon_threadsafe(stop_event.set)
+        loop.call_soon_threadsafe(store.close_subscribers)
+        orig_handle_exit(sig, frame)
+
+    server.handle_exit = _handle_exit  # type: ignore[method-assign]
 
     try:
         await asyncio.gather(
@@ -106,6 +122,7 @@ async def main() -> None:
         logger.info("Shutting down SmartInboxAI…")
     finally:
         stop_event.set()
+        store.close_subscribers()
         server.should_exit = True
 
     logger.info("SmartInboxAI stopped.")

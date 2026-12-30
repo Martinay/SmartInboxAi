@@ -88,8 +88,52 @@ class StateStore:
         self.pending_meta: dict[str, dict[str, Any]] = {}
         self.activities: list[ActivityRecord] = []
         self.rules: list[CorrectionRule] = []
+        self._subscribers: set[asyncio.Queue[dict[str, Any] | None]] = set()
+        self._closed: bool = False
 
         self._load_sync()
+
+    # ------------------------------------------------------------------
+    # In-memory change notifications (SSE pub/sub)
+    # ------------------------------------------------------------------
+
+    def _publish(self, event: dict[str, Any] | None) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any] | None]:
+        """Subscribe to state-change events for SSE streaming."""
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=32)
+        if self._closed:
+            q.put_nowait(None)
+            return q
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, queue: asyncio.Queue[dict[str, Any] | None]) -> None:
+        """Remove a subscriber queue."""
+        self._subscribers.discard(queue)
+
+    def notify_change(self, reason: str = "update") -> int:
+        """Bump the in-memory version and notify subscribers without disk I/O."""
+        self.version += 1
+        self._publish({"version": self.version, "reason": reason})
+        return self.version
+
+    def close_subscribers(self) -> None:
+        """Signal all active SSE subscribers to terminate cleanly."""
+        self._closed = True
+        self._publish(None)
 
     # ------------------------------------------------------------------
     # Persistence
@@ -147,9 +191,10 @@ class StateStore:
         )
         os.replace(str(tmp_path), str(self._state_path))
 
-    def _bump_and_save_sync(self) -> None:
+    def _bump_and_save_sync(self, reason: str = "state") -> None:
         self.version += 1
         self._save_sync()
+        self._publish({"version": self.version, "reason": reason})
 
     # ------------------------------------------------------------------
     # Startup restoration
@@ -181,7 +226,7 @@ class StateStore:
         if stale_keys:
             for key in stale_keys:
                 self.pending_meta.pop(key, None)
-            self._bump_and_save_sync()
+            self._bump_and_save_sync("pending")
 
         return restored
 
@@ -205,13 +250,13 @@ class StateStore:
                 "text_excerpt": text_excerpt[:2000],
                 "created_at": _utc_now_iso(),
             }
-            self._bump_and_save_sync()
+            self._bump_and_save_sync("pending")
 
     async def pop_pending_info(self, filename: str) -> dict[str, Any] | None:
         async with self._lock:
             self.pending_decisions.pop(filename, None)
             info = self.pending_meta.pop(filename, None)
-            self._bump_and_save_sync()
+            self._bump_and_save_sync("pending")
             return info
 
     def get_pending_info(self, filename: str) -> dict[str, Any] | None:
@@ -256,7 +301,7 @@ class StateStore:
             self.activities.insert(0, record)
             if len(self.activities) > _MAX_ACTIVITIES:
                 self.activities = self.activities[:_MAX_ACTIVITIES]
-            self._bump_and_save_sync()
+            self._bump_and_save_sync("activity")
         return record
 
     async def update_activity_location(
@@ -286,7 +331,7 @@ class StateStore:
                     item.filename = new_filename
                     changed = True
             if changed:
-                self._bump_and_save_sync()
+                self._bump_and_save_sync("archive")
         return found_excerpt
 
     def find_text_excerpt(self, category: str, filename: str) -> str:
@@ -344,7 +389,7 @@ class StateStore:
                     )
                     self.rules.pop(idx)
                     self.rules.insert(0, updated)
-                    self._bump_and_save_sync()
+                    self._bump_and_save_sync("rules")
                     return updated
 
             new_rule = CorrectionRule(
@@ -361,7 +406,7 @@ class StateStore:
             self.rules.insert(0, new_rule)
             if len(self.rules) > _MAX_RULES:
                 self.rules = self.rules[:_MAX_RULES]
-            self._bump_and_save_sync()
+            self._bump_and_save_sync("rules")
             return new_rule
 
     async def delete_rule(self, rule_id: str) -> bool:
@@ -369,7 +414,7 @@ class StateStore:
             before = len(self.rules)
             self.rules = [r for r in self.rules if r.id != rule_id]
             if len(self.rules) < before:
-                self._bump_and_save_sync()
+                self._bump_and_save_sync("rules")
                 return True
             return False
 

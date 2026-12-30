@@ -10,6 +10,7 @@ Provides:
 """
 
 import asyncio
+import json
 import logging
 import os
 import secrets
@@ -19,7 +20,7 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.config import Settings
@@ -30,6 +31,7 @@ from src.file_ops import (
     resolve_safe_file,
     sanitize_pdf_filename,
     scan_archive_files,
+    scan_archive_summary,
     scan_categories,
     scan_error_files,
 )
@@ -48,6 +50,7 @@ logger = logging.getLogger("SmartInboxAI")
 
 _VALID_ACTIONS = frozenset({"create", "alt1", "alt2", "reject"})
 _STATIC_DIR = Path(__file__).parent / "static"
+_SSE_KEEPALIVE_SECONDS: float = 30.0
 
 
 def _verify_token(candidate: str | None, expected: str) -> bool:
@@ -78,6 +81,7 @@ def create_webhook_app(
     settings: Settings,
     pending_decisions: dict[str, DocumentMetadata],
     store: StateStore | None = None,
+    stop_event: asyncio.Event | None = None,
 ) -> FastAPI:
     """Create and return the FastAPI application.
 
@@ -300,9 +304,51 @@ def create_webhook_app(
     # Dashboard & archive REST API
     # ------------------------------------------------------------------
 
+    @app.get("/api/events", dependencies=[Depends(require_auth)])
+    async def stream_events(request: Request) -> StreamingResponse:
+        """Stream state-change notifications over Server-Sent Events."""
+        queue = state_store.subscribe()
+
+        async def event_generator():
+            try:
+                initial = json.dumps({"version": state_store.version})
+                yield f"event: connected\ndata: {initial}\n\n"
+
+                while True:
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        event = await asyncio.wait_for(
+                            queue.get(), timeout=_SSE_KEEPALIVE_SECONDS
+                        )
+                    except asyncio.TimeoutError:
+                        # Pure in-memory socket write — zero disk I/O or access logs.
+                        yield ": keepalive\n\n"
+                        continue
+
+                    if event is None:
+                        break
+                    yield f"event: update\ndata: {json.dumps(event)}\n\n"
+            finally:
+                state_store.unsubscribe(queue)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @app.get("/api/dashboard", dependencies=[Depends(require_auth)])
     async def get_dashboard() -> dict[str, Any]:
-        categories = scan_categories(settings.archive_dir, settings.blacklist)
+        categories, archive_count = scan_archive_summary(
+            settings.archive_dir, settings.blacklist
+        )
         category_set = set(categories)
 
         # Merge in-memory pending_decisions with any orphan PDFs on disk.
@@ -410,10 +456,9 @@ def create_webhook_app(
             item["can_correct"] = can_correct
             recent_activity.append(item)
 
-        archive_count = len(scan_archive_files(settings.archive_dir, settings.blacklist))
-
         return {
             "version": f"{state_store.version}|{_dir_snapshot_token(settings)}",
+            "store_version": state_store.version,
             "counts": {
                 "pending": len(pending_items),
                 "inbox": len(inbox_files),
@@ -822,6 +867,7 @@ def create_webhook_app(
         # delete
         err_file.unlink(missing_ok=True)
         log_path.unlink(missing_ok=True)
+        state_store.notify_change("error_deleted")
         return {"status": "deleted", "message": f"Deleted {err_file.name}."}
 
     # ------------------------------------------------------------------
@@ -857,6 +903,7 @@ def create_webhook_app(
         tmp_path = dest.with_suffix(".pdf.uploading")
         tmp_path.write_bytes(body)
         os.replace(str(tmp_path), str(dest))
+        state_store.notify_change("inbox")
 
         return {
             "status": "uploaded",

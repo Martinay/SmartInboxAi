@@ -175,3 +175,31 @@ async def test_replacement_arriving_while_processing(mock_settings, monkeypatch)
         watch_inbox(mock_settings, object(), {}, asyncio.Event()), timeout=2
     )
     assert calls == [b"original", b"replacement"]
+
+
+async def test_watcher_notifies_store_subscribers(mock_settings, monkeypatch):
+    from src.store import StateStore
+
+    pdf = mock_settings.inbox_dir / "incoming.pdf"
+    pdf.write_bytes(b"test")
+    store = StateStore(
+        mock_settings.data_dir / "state.json",
+        mock_settings.data_dir / "previews",
+    )
+    q = store.subscribe()
+
+    async def watch(*args, **kwargs):
+        yield set()
+        await asyncio.sleep(0)
+
+    process = AsyncMock()
+    monkeypatch.setattr("src.watcher.awatch", watch)
+    monkeypatch.setattr("src.watcher.process_file", process)
+
+    await watch_inbox(mock_settings, object(), {}, asyncio.Event(), store=store)
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert len(events) >= 2
+    assert all(e["reason"] == "inbox" for e in events)
+    assert not (mock_settings.data_dir / "state.json").exists()

@@ -1,5 +1,8 @@
 """Tests for the web frontend hosting, REST API auth, corrections, and uploads."""
 
+import asyncio
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -43,7 +46,7 @@ def test_missing_or_invalid_token_returns_403(mock_settings) -> None:
     assert client.post("/action?token=bad&action=create&file=x.pdf").status_code == 403
 
     # /api/* routes reject missing and invalid tokens
-    for path in ("/api/dashboard", "/api/archive", "/api/learning/rules"):
+    for path in ("/api/dashboard", "/api/archive", "/api/learning/rules", "/api/events"):
         assert client.get(path).status_code == 403
         assert client.get(path, headers={"Authorization": "Bearer wrong"}).status_code == 403
 
@@ -212,3 +215,137 @@ def test_pending_custom_decision_and_pdf_streaming(mock_settings) -> None:
     assert (mock_settings.archive_dir / "Housing" / "Contracts" / filename).is_file()
     assert filename not in pending
     assert len(store.rules) == 1
+
+
+def test_dashboard_returns_store_version_and_archive_count(mock_settings) -> None:
+    client, _, store = _make_app(mock_settings)
+    folder = mock_settings.archive_dir / "Bills"
+    folder.mkdir(parents=True)
+    (folder / "one.pdf").write_bytes(b"%PDF-1.4 one")
+    (folder / "two.PDF").write_bytes(b"%PDF-1.4 two")
+    (mock_settings.archive_dir / "ignore_me").mkdir(parents=True)
+    (mock_settings.archive_dir / "ignore_me" / "skip.pdf").write_bytes(b"%PDF-1.4 skip")
+
+    resp = client.get("/api/dashboard", headers=AUTH_HEADER)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["store_version"] == store.version
+    assert isinstance(data["store_version"], int)
+    assert data["counts"]["archive"] == 2
+    assert data["categories"] == ["Bills"]
+
+
+@pytest.mark.asyncio
+async def test_sse_events_stream_updates_keepalive_and_close(
+    mock_settings, monkeypatch
+) -> None:
+    monkeypatch.setattr("src.webhook._SSE_KEEPALIVE_SECONDS", 0.05)
+
+    pending: dict[str, DocumentMetadata] = {}
+    store = StateStore(
+        mock_settings.data_dir / "state.json",
+        mock_settings.data_dir / "previews",
+        pending_decisions=pending,
+    )
+    app = create_webhook_app(mock_settings, pending, store=store)
+
+    sent: asyncio.Queue[dict] = asyncio.Queue()
+    disconnected = asyncio.Event()
+    first_receive = True
+
+    async def receive() -> dict:
+        nonlocal first_receive
+        if first_receive:
+            first_receive = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        await sent.put(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/events",
+        "raw_path": b"/api/events",
+        "query_string": b"token=test_secret",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("test", 80),
+    }
+
+    async def next_body_chunk() -> str:
+        while True:
+            msg = await asyncio.wait_for(sent.get(), timeout=2)
+            if msg["type"] == "http.response.body":
+                return msg.get("body", b"").decode("utf-8")
+
+    async def next_event_chunk() -> str:
+        while True:
+            chunk = await next_body_chunk()
+            if chunk and chunk != ": keepalive\n\n":
+                return chunk
+
+    app_task = asyncio.create_task(app(scope, receive, send))
+    try:
+        start = await asyncio.wait_for(sent.get(), timeout=2)
+        assert start["type"] == "http.response.start"
+        assert start["status"] == 200
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in start["headers"]}
+        assert headers["content-type"].startswith("text/event-stream")
+        assert headers["cache-control"] == "no-cache"
+        assert headers["x-accel-buffering"] == "no"
+
+        # Initial connected event
+        connected_chunk = await next_event_chunk()
+        assert connected_chunk.startswith("event: connected\ndata: ")
+        connected_payload = json.loads(connected_chunk.split("data: ", 1)[1].strip())
+        assert connected_payload == {"version": 1}
+
+        # Keepalive comment fires when idle
+        keepalive = await next_body_chunk()
+        assert keepalive == ": keepalive\n\n"
+
+        # In-memory notify_change pushes update event
+        store.notify_change("inbox")
+        update1_chunk = await next_event_chunk()
+        assert update1_chunk.startswith("event: update\ndata: ")
+        update1_payload = json.loads(update1_chunk.split("data: ", 1)[1].strip())
+        assert update1_payload == {"version": 2, "reason": "inbox"}
+
+        # Persistent record_activity also pushes update event
+        await store.record_activity(
+            filename="doc.pdf",
+            status="auto_filed",
+            category="Bills",
+        )
+        update2_chunk = await next_event_chunk()
+        assert update2_chunk.startswith("event: update\ndata: ")
+        update2_payload = json.loads(update2_chunk.split("data: ", 1)[1].strip())
+        assert update2_payload == {"version": 3, "reason": "activity"}
+
+        # Closing subscribers ends the stream cleanly and removes subscriber
+        store.close_subscribers()
+        await asyncio.wait_for(app_task, timeout=2)
+        assert len(store._subscribers) == 0
+    finally:
+        store.close_subscribers()
+        disconnected.set()
+        if not app_task.done():
+            app_task.cancel()
+            try:
+                await app_task
+            except asyncio.CancelledError:
+                pass
+
+
+def test_frontend_uses_sse_instead_of_polling() -> None:
+    app_js = Path("src/static/app.js").read_text(encoding="utf-8")
+    assert "EventSource" in app_js
+    assert "/api/events" in app_js
+    assert "POLL_INTERVAL_MS" not in app_js
+    assert "setInterval" not in app_js

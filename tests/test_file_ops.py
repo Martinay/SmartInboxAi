@@ -8,6 +8,7 @@ from src.config import Settings
 from src.file_ops import (
     build_new_filename,
     move_file,
+    scan_archive_summary,
     scan_categories,
     wait_for_stable_file,
 )
@@ -41,6 +42,33 @@ def test_scan_categories(tmp_path: Path) -> None:
     # Ensure ignore_me and its nested contents are skipped
     assert "Health/ignore_me" not in categories
     assert "Health/ignore_me/nested" not in categories
+
+
+def test_scan_archive_summary(tmp_path: Path) -> None:
+    """Ensure scan_archive_summary collects categories and PDF count in one pass."""
+    archive = tmp_path / "archive"
+    archive.mkdir()
+
+    (archive / "root.pdf").write_bytes(b"%PDF-1.4 root")
+    (archive / "notes.txt").write_text("not a pdf")
+    (archive / ".hidden.pdf").write_bytes(b"%PDF-1.4 hidden")
+
+    fin = archive / "Finance"
+    fin.mkdir()
+    (fin / "bill.PDF").write_bytes(b"%PDF-1.4 bill")
+    taxes = fin / "Taxes"
+    taxes.mkdir()
+    (taxes / "2025.pdf").write_bytes(b"%PDF-1.4 tax")
+
+    ignored = archive / "ignore_me"
+    ignored.mkdir()
+    (ignored / "skip.pdf").write_bytes(b"%PDF-1.4 skip")
+    (archive / ".hidden_dir").mkdir()
+    (archive / ".hidden_dir" / "skip2.pdf").write_bytes(b"%PDF-1.4 skip2")
+
+    categories, pdf_count = scan_archive_summary(archive, {".DS_Store", "ignore_me"})
+    assert categories == ["Finance", "Finance/Taxes"]
+    assert pdf_count == 3
 
 
 @pytest.mark.asyncio

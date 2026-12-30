@@ -44,6 +44,36 @@ def scan_categories(
     return categories
 
 
+def scan_archive_summary(
+    archive_path: Path,
+    blacklist: set[str] | frozenset[str],
+) -> tuple[list[str], int]:
+    """Return sorted relative categories and total PDF count in a single walk.
+
+    Avoids per-file ``stat()`` calls and skips blacklisted/hidden subtrees.
+    """
+    categories: list[str] = []
+    pdf_count = 0
+    if not archive_path.exists():
+        return categories, pdf_count
+
+    for dirpath, dirnames, filenames in os.walk(archive_path):
+        dirnames[:] = [
+            d for d in dirnames if d not in blacklist and not d.startswith(".")
+        ]
+
+        rel = os.path.relpath(dirpath, archive_path)
+        if rel != ".":
+            categories.append(Path(rel).as_posix())
+
+        for fname in filenames:
+            if not fname.startswith(".") and fname.lower().endswith(".pdf"):
+                pdf_count += 1
+
+    categories.sort()
+    return categories, pdf_count
+
+
 def normalize_category_path(
     category: str,
     archive_dir: Path,

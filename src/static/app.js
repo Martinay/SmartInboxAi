@@ -6,17 +6,25 @@
 
 const TOKEN_STORAGE_KEY = "smartinbox_secret_token";
 const SCHEME_STORAGE_KEY = "color-scheme";
-const POLL_INTERVAL_MS = 4000;
+const REFRESH_DEBOUNCE_MS = 250;
+const RECONNECT_BASE_MS = 5000;
+const RECONNECT_MAX_MS = 60000;
 
 const state = {
   token: "",
   activeTab: "inbox",
   dashboardVersion: "",
+  storeVersion: null,
   dashboard: null,
   archiveFiles: [],
   rules: [],
   categories: [],
-  pollTimer: null,
+  eventSource: null,
+  hasConnectedSSE: false,
+  pendingRefresh: false,
+  refreshTimer: null,
+  reconnectTimer: null,
+  reconnectDelay: RECONNECT_BASE_MS,
   queuedToasts: [],
   correctContext: null,
   previewContext: null,
@@ -155,6 +163,10 @@ function installDialogEnhancements() {
         state.previewContext = null;
       }
       setTimeout(flushQueuedToasts, 40);
+      if (!isAnyModalOpen() && state.pendingRefresh && state.token && !document.hidden) {
+        state.pendingRefresh = false;
+        loadDashboard().catch(() => {});
+      }
     });
   }
 
@@ -223,6 +235,7 @@ async function apiFetch(path, options = {}) {
   const resp = await fetch(path, { ...options, headers });
 
   if (resp.status === 403) {
+    disconnectEvents();
     setSyncStatus("error", "Invalid or missing token");
     openAuthDialog("Your access token was rejected. Please enter a valid SECRET_TOKEN.");
     throw new Error("Unauthorized");
@@ -332,9 +345,12 @@ function installSettings() {
 
   $("sign-out-btn").addEventListener("click", () => {
     $("settings-dialog").close();
+    disconnectEvents();
     saveToken("");
     state.dashboard = null;
     state.dashboardVersion = "";
+    state.storeVersion = null;
+    state.pendingRefresh = false;
     setSyncStatus("idle", "Signed out");
     openAuthDialog();
   });
@@ -414,14 +430,20 @@ function installTabs() {
 }
 
 // ---------------------------------------------------------------------------
-// Data Loading & Polling
+// Data Loading & Live Updates (Server-Sent Events)
 // ---------------------------------------------------------------------------
 
 async function loadDashboard({ force = false } = {}) {
   if (!state.token) return;
   try {
     const data = await apiFetch("/api/dashboard");
-    setSyncStatus("ok", "Connected");
+    const isLive =
+      state.eventSource && state.eventSource.readyState === EventSource.OPEN;
+    setSyncStatus("ok", isLive ? "Live" : "Connected");
+    state.pendingRefresh = false;
+    if (typeof data.store_version === "number") {
+      state.storeVersion = data.store_version;
+    }
 
     if (!force && data.version === state.dashboardVersion) {
       return;
@@ -446,6 +468,7 @@ async function loadDashboard({ force = false } = {}) {
     if (err.message !== "Unauthorized") {
       setSyncStatus("error", "Offline — retrying…");
     }
+    throw err;
   }
 }
 
@@ -486,19 +509,118 @@ async function loadRules() {
   }
 }
 
-function startPolling() {
-  stopPolling();
-  state.pollTimer = setInterval(() => {
-    if (document.hidden || !state.token || isAnyModalOpen()) return;
-    loadDashboard();
-  }, POLL_INTERVAL_MS);
+function scheduleRefresh({ force = false } = {}) {
+  if (state.refreshTimer) clearTimeout(state.refreshTimer);
+  state.refreshTimer = setTimeout(() => {
+    state.refreshTimer = null;
+    if (!state.token) return;
+    if (document.hidden || isAnyModalOpen()) {
+      state.pendingRefresh = true;
+      return;
+    }
+    loadDashboard({ force }).catch(() => {});
+  }, REFRESH_DEBOUNCE_MS);
 }
 
-function stopPolling() {
-  if (state.pollTimer) {
-    clearInterval(state.pollTimer);
-    state.pollTimer = null;
+function scheduleReconnect() {
+  if (state.reconnectTimer || document.hidden || !state.token) return;
+  const delay = state.reconnectDelay;
+  state.reconnectDelay = Math.min(state.reconnectDelay * 2, RECONNECT_MAX_MS);
+  state.reconnectTimer = setTimeout(async () => {
+    state.reconnectTimer = null;
+    if (document.hidden || !state.token || state.eventSource) return;
+    try {
+      await loadDashboard();
+      connectEvents();
+    } catch (err) {
+      if (err.message !== "Unauthorized") {
+        scheduleReconnect();
+      }
+    }
+  }, delay);
+}
+
+function connectEvents() {
+  if (!state.token) return;
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
   }
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+
+  const url = `/api/events?token=${encodeURIComponent(state.token)}`;
+  const es = new EventSource(url);
+  state.eventSource = es;
+
+  es.addEventListener("connected", (event) => {
+    if (state.eventSource !== es) return;
+    let serverVersion = null;
+    try {
+      const payload = JSON.parse(event.data || "{}");
+      if (typeof payload.version === "number") {
+        serverVersion = payload.version;
+      }
+    } catch (_) {}
+
+    const wasConnected = state.hasConnectedSSE;
+    state.hasConnectedSSE = true;
+    state.reconnectDelay = RECONNECT_BASE_MS;
+    setSyncStatus("ok", "Live");
+
+    const needsSync =
+      wasConnected ||
+      state.pendingRefresh ||
+      (serverVersion !== null && serverVersion !== state.storeVersion);
+
+    if (needsSync) {
+      if (document.hidden || isAnyModalOpen()) {
+        state.pendingRefresh = true;
+      } else {
+        scheduleRefresh();
+      }
+    }
+  });
+
+  es.addEventListener("update", () => {
+    if (state.eventSource !== es) return;
+    if (document.hidden || isAnyModalOpen()) {
+      state.pendingRefresh = true;
+      return;
+    }
+    scheduleRefresh();
+  });
+
+  es.onerror = () => {
+    if (state.eventSource !== es) return;
+    if (es.readyState === EventSource.CLOSED) {
+      es.close();
+      state.eventSource = null;
+      setSyncStatus("error", "Disconnected");
+      scheduleReconnect();
+    } else {
+      setSyncStatus("error", "Reconnecting…");
+    }
+  };
+}
+
+function disconnectEvents() {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
+  if (state.refreshTimer) {
+    clearTimeout(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+  state.hasConnectedSSE = false;
+  state.reconnectDelay = RECONNECT_BASE_MS;
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,7 +1307,7 @@ function installModalHandlers() {
       saveToken(token);
       $("auth-dialog").close();
       await loadDashboard({ force: true });
-      startPolling();
+      connectEvents();
       showToast("Connected to SmartInboxAI.", "success");
     } catch (_) {
       $("auth-error").textContent = "Could not reach the server. Please try again.";
@@ -1450,13 +1572,20 @@ function init() {
   installArchiveFilter();
 
   $("refresh-btn").addEventListener("click", () => {
-    loadDashboard({ force: true });
+    loadDashboard({ force: true }).catch(() => {});
     showToast("Refreshed.", "info");
   });
 
+  window.addEventListener("pagehide", disconnectEvents);
+
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && state.token && !isAnyModalOpen()) {
-      loadDashboard();
+    if (document.hidden || !state.token) return;
+    if (!state.eventSource) {
+      connectEvents();
+    }
+    if (state.pendingRefresh && !isAnyModalOpen()) {
+      state.pendingRefresh = false;
+      loadDashboard().catch(() => {});
     }
   });
 
@@ -1464,7 +1593,11 @@ function init() {
   if (!state.token) {
     openAuthDialog();
   } else {
-    loadDashboard({ force: true }).then(startPolling);
+    loadDashboard({ force: true })
+      .then(connectEvents)
+      .catch(() => {
+        if (state.token) scheduleReconnect();
+      });
   }
 }
 

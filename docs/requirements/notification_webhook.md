@@ -136,6 +136,7 @@ Pending Decisions, recent activity history, and learned correction rules are sto
 
 The FastAPI server also serves a plain HTML/CSS/JS frontend at `GET /` (assets under `/static/*`). All `/api/*` endpoints require `SECRET_TOKEN` via `Authorization: Bearer <token>`, `X-Secret-Token: <token>`, or `?token=<token>`:
 
+- `GET /api/events` — authenticated Server-Sent Events (SSE) stream pushing `connected` and `update` events (replaces polling so idle open tabs cause no disk I/O or access-log writes)
 - `GET /api/dashboard` — counts, categories, pending decisions, inbox queue, recent activity, and errors
 - `GET /api/archive?q=&category=` — browse and filter archive PDFs
 - `POST /api/pending/{filename}/decide` — resolve a pending PDF (`create`, `alt1`, `alt2`, `custom`, `reject`) with optional rename and learning
