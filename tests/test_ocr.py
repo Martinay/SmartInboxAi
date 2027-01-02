@@ -60,6 +60,7 @@ async def test_repair_sideways_scan_with_real_ocr(tmp_path: Path) -> None:
             font=font, fill="black",
         )
     scan = tmp_path / "image.pdf"
+    Image.init()  # Pillow's PDF writer requires the JPEG encoder to be loaded.
     image.transpose(Image.Transpose.ROTATE_90).save(scan, resolution=150)
 
     hidden = tmp_path / "hidden.pdf"
