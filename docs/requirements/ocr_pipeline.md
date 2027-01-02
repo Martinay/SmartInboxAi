@@ -8,13 +8,13 @@ Each supported document entering `/app/inbox` goes through this pipeline (as an 
 
    Office files are rendered by headless LibreOffice (Writer, Calc, or Impress) into a temporary PDF using an isolated profile. All analysis and OCR operate on that rendering, including spreadsheet print pages and presentation slides. The editable source file is retained for filing, downloads, and error recovery.
 
-2. **Text detection** – `pypdf.PdfReader` checks the first 3 pages for extractable text.
+2. **Text detection** – `pypdf.PdfReader` checks the first 3 pages for extractable text. Substantial invisible text layers with very few common German or English words are flagged for re-OCR. Visible digital text is retained.
 
 3. **OCR (if needed)** – Invoked via `asyncio.create_subprocess_exec`:
    ```
-   ocrmypdf -l eng+deu --skip-text <input> <output>
+   ocrmypdf -l eng+deu --rotate-pages --skip-text <input> <output>
    ```
-   `--skip-text` preserves existing text layers. The OCR'd file replaces the input PDF in-place (the temporary rendering for Office files).
+   `--rotate-pages` corrects scan orientation and `--skip-text` preserves existing text layers. Flagged pages use `--redo-ocr --pages` to replace their hidden text. A re-OCR result replaces the source only if the affected pages show improved text quality. The OCR'd file replaces the input PDF in-place (the temporary rendering for Office files).
 
 4. **Text extraction** – `pypdf` reads text from the first 3 pages (configurable via `MAX_TEXT_PAGES`). The text is truncated to 4000 chars before sending to the LLM.
 

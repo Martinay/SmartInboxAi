@@ -73,6 +73,27 @@ async def test_process_file_existing_category(
     mock_notifier.send_auto_filed.assert_called_once_with("2024-01-01_Test.pdf", "Finance")
 
 
+async def test_process_file_retries_garbled_ocr_before_analysis(
+    mock_settings, mock_notifier, mock_metadata,
+):
+    source = mock_settings.inbox_dir / "scan.pdf"
+    source.write_bytes(b"%PDF-scan")
+    with (
+        patch("src.pipeline.has_text", return_value=True),
+        patch("src.pipeline.suspect_ocr_pages", return_value=[1]),
+        patch("src.pipeline.run_ocr", new_callable=AsyncMock) as ocr,
+        patch("src.pipeline.extract_text", return_value="Antrag auf Exmatrikulation") as extract,
+        patch("src.pipeline.generate_preview", return_value=b"jpeg"),
+        patch("src.pipeline.analyze_with_llm", return_value=mock_metadata) as llm,
+    ):
+        await process_file(source, mock_settings, mock_notifier, {})
+
+    ocr.assert_awaited_once_with(mock_settings.pending_dir / "scan.pdf", redo_pages=[1])
+    extract.assert_called_once()
+    assert llm.call_args.args[0] == "Antrag auf Exmatrikulation"
+    mock_notifier.send_error.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @patch("src.pipeline.wait_for_stable_file", return_value=True)
 @patch("src.pipeline.has_text", return_value=True)

@@ -7,6 +7,7 @@ Handles text detection, OCR via ``ocrmypdf``, text extraction with
 import asyncio
 import io
 import logging
+import re
 import shutil
 import subprocess
 import uuid
@@ -20,6 +21,54 @@ from pypdf import PdfReader
 from src.formats import OFFICE_PDF_FILTERS
 
 logger = logging.getLogger("SmartInboxAI")
+
+# Common words in the two OCR languages. Longer samples with very few of these
+# are worth rechecking when they come from an invisible scan text layer.
+_COMMON_OCR_WORDS = frozenset(
+    "der die das den dem des ein eine einer einem einen und oder für von mit bei "
+    "aus auf nach über unter durch ist sind war wird werden hat haben nicht auch "
+    "als zum zur im in am an zu es ich wir sie the a an and of to in for is are "
+    "with on by from this that as at be or not it".split()
+)
+
+
+def _text_quality(text: str) -> tuple[int, int]:
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    return len(words), sum(word in _COMMON_OCR_WORDS for word in words)
+
+
+def suspect_ocr_pages(pdf_path: Path, max_pages: int = 3) -> list[int]:
+    """Find scan pages with a substantial but likely garbled invisible text layer."""
+    pages = []
+    try:
+        reader = PdfReader(str(pdf_path))
+        for number, page in enumerate(reader.pages[:max_pages], start=1):
+            words, common = _text_quality(page.extract_text() or "")
+            if words < 40 or common / words >= 0.05:
+                continue
+            content = page.get_contents()
+            if content is not None and any(
+                operator == b"Tr" and operands == [3]
+                for operands, operator in content.operations
+            ):
+                pages.append(number)
+    except Exception as exc:
+        logger.warning("Error checking OCR quality for %s: %s", pdf_path.name, exc)
+    return pages
+
+
+def _ocr_improved(original: Path, candidate: Path, pages: list[int]) -> bool:
+    """Only replace an existing text layer when re-OCR produces stronger text."""
+    previous = PdfReader(str(original))
+    updated = PdfReader(str(candidate))
+    if len(previous.pages) != len(updated.pages):
+        return False
+    for number in pages:
+        _, before = _text_quality(previous.pages[number - 1].extract_text() or "")
+        words, after = _text_quality(updated.pages[number - 1].extract_text() or "")
+        if not words or after < max(5, before + 1) or after / words < 0.05:
+            return False
+    return True
 
 
 def convert_office_to_pdf(document_path: Path, output_dir: Path) -> Path:
@@ -77,19 +126,28 @@ def has_text(pdf_path: Path, max_pages: int = 3) -> bool:
     return False
 
 
-async def run_ocr(pdf_path: Path) -> Path:
+async def run_ocr(pdf_path: Path, *, redo_pages: list[int] | None = None) -> Path:
     """Run ``ocrmypdf`` asynchronously and replace the original in-place.
 
     Returns the path to the (now OCR'd) file.
     """
     output_path = pdf_path.parent / f".{pdf_path.stem}.{uuid.uuid4().hex}.ocr.pdf"
 
+    options = ["--skip-text"]
+    if redo_pages:
+        options = [
+            "--redo-ocr", "--pages", ",".join(map(str, redo_pages)),
+            "--rotate-pages-threshold", "5",
+            "--output-type", "pdf", "--optimize", "0",
+        ]
+
     try:
         process = await asyncio.create_subprocess_exec(
             "ocrmypdf",
             "-l",
             "eng+deu",
-            "--skip-text",
+            "--rotate-pages",
+            *options,
             str(pdf_path),
             str(output_path),
             stdout=asyncio.subprocess.PIPE,
@@ -100,6 +158,13 @@ async def run_ocr(pdf_path: Path) -> Path:
         if process.returncode != 0:
             error_msg = stderr.decode().strip() if stderr else "Unknown OCR error"
             raise RuntimeError(f"OCR failed for {pdf_path.name}: {error_msg}")
+
+        if redo_pages and not await asyncio.to_thread(
+            _ocr_improved, pdf_path, output_path, redo_pages
+        ):
+            logger.warning("Re-OCR did not improve text for %s", pdf_path.name)
+            output_path.unlink(missing_ok=True)
+            return pdf_path
 
         # Replace original with OCR'd version.
         shutil.move(str(output_path), str(pdf_path))

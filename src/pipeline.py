@@ -22,7 +22,14 @@ from src.file_ops import (
 from src.llm import analyze_with_llm
 from src.models import DocumentMetadata
 from src.formats import OFFICE_PDF_FILTERS
-from src.ocr import convert_office_to_pdf, extract_text, generate_preview, has_text, run_ocr
+from src.ocr import (
+    convert_office_to_pdf,
+    extract_text,
+    generate_preview,
+    has_text,
+    run_ocr,
+    suspect_ocr_pages,
+)
 from src.notifier import NtfyNotifier
 from src.store import StateStore
 
@@ -75,6 +82,13 @@ async def process_file(
                 await run_ocr(analysis_path)
             else:
                 logger.info("Text already present in %s", original_name)
+
+            redo_pages = await asyncio.to_thread(
+                suspect_ocr_pages, analysis_path, max_pages=settings.max_text_pages
+            )
+            if redo_pages:
+                logger.info("Suspect OCR text in %s on pages %s", original_name, redo_pages)
+                await run_ocr(analysis_path, redo_pages=redo_pages)
 
             text = await asyncio.to_thread(
                 extract_text, analysis_path, max_pages=settings.max_text_pages

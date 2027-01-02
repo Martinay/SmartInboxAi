@@ -29,8 +29,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --group dev
 
-      - name: Install document rendering tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils fonts-liberation
+      - name: Install document rendering and OCR tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils fonts-liberation ocrmypdf tesseract-ocr-deu tesseract-ocr-eng tesseract-ocr-osd
 
       - name: Run tests
         run: uv run pytest -v
