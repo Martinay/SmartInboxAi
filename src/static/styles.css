@@ -456,6 +456,10 @@
     cursor: not-allowed;
   }
 
+  #preview-download-link[hidden] {
+    display: none;
+  }
+
   .btn-sm {
     min-block-size: 38px;
     padding: 0.35rem 0.75rem;

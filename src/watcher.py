@@ -1,7 +1,7 @@
-"""File-system watcher for incoming PDFs.
+"""File-system watcher for incoming documents.
 
 Uses ``watchfiles.awatch`` to monitor the inbox directory, discovers existing
-PDFs at startup, and spawns processing tasks for supported files.
+documents at startup, and spawns processing tasks for supported files.
 """
 
 import asyncio
@@ -12,6 +12,7 @@ from pathlib import Path
 from watchfiles import Change, DefaultFilter, awatch
 
 from src.config import Settings
+from src.file_ops import SUPPORTED_EXTENSIONS
 from src.models import DocumentMetadata
 from src.pipeline import process_file
 from src.notifier import NtfyNotifier
@@ -28,7 +29,7 @@ async def watch_inbox(
     *,
     store: StateStore | None = None,
 ) -> None:
-    """Watch ``settings.inbox_dir`` for new PDF files and process them."""
+    """Watch ``settings.inbox_dir`` for supported documents and process them."""
     logger.info("Starting monitoring of %s …", settings.inbox_dir)
 
     # Ensure all working directories exist.
@@ -105,7 +106,7 @@ async def watch_inbox(
 
     def schedule(path: Path) -> None:
         path = path.absolute()
-        if path.suffix.lower() != ".pdf":
+        if path.name.startswith("~$") or path.suffix.lower() not in SUPPORTED_EXTENSIONS:
             return
         signature = fingerprint(path)
         if signature is None or path in in_flight:
@@ -113,7 +114,7 @@ async def watch_inbox(
         if completed.get(path) == signature:
             return
         in_flight.add(path)
-        logger.info("PDF detected: %s", path)
+        logger.info("Document detected: %s", path)
         task = asyncio.create_task(process(path, signature))
         tasks.add(task)
         task.add_done_callback(tasks.discard)

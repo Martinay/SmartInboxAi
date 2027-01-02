@@ -1,6 +1,7 @@
 """Tests for the processing pipeline."""
 
 import pytest
+import shutil
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -190,6 +191,72 @@ async def test_auto_file_rejects_traversal_category_to_error(
     assert (tmp_path / "error" / "original.pdf").read_text() == "pdf content"
     mock_notifier.send_error.assert_called_once()
     mock_notifier.send_auto_filed.assert_not_called()
+
+
+@pytest.mark.skipif(
+    not shutil.which("libreoffice") or not shutil.which("pdftoppm"),
+    reason="LibreOffice and Poppler are required to render DOCX files",
+)
+@pytest.mark.parametrize("new_category", [False, True])
+async def test_real_docx_processing(
+    mock_settings, mock_notifier, mock_metadata, docx_bytes, new_category
+):
+    source = mock_settings.inbox_dir / "Invoice.DOCX"
+    source.write_bytes(docx_bytes)
+    mock_metadata.is_new_category = new_category
+    pending = {}
+    with patch("src.pipeline.analyze_with_llm", return_value=mock_metadata) as llm:
+        await process_file(source, mock_settings, mock_notifier, pending)
+
+    text = llm.call_args.args[0]
+    assert "Invoice for office supplies" in text
+    assert "Amount 100 EUR" in text
+    assert not source.exists()
+    name = "2024-01-01_Test.docx"
+    if new_category:
+        assert (mock_settings.pending_dir / name).read_bytes() == docx_bytes
+        assert name in pending
+        assert mock_notifier.send_decision_request.call_args.args[2].startswith(b"\xff\xd8")
+    else:
+        assert (mock_settings.archive_dir / "Finance" / name).read_bytes() == docx_bytes
+        mock_notifier.send_auto_filed.assert_awaited_once_with(name, "Finance")
+    mock_notifier.send_error.assert_not_awaited()
+
+
+async def test_docx_processing_preserves_original_and_handles_collisions(
+    mock_settings, mock_notifier, mock_metadata, docx_bytes
+):
+    source = mock_settings.inbox_dir / "Invoice.docx"
+    source.write_bytes(docx_bytes)
+    target_dir = mock_settings.archive_dir / "Finance"
+    target_dir.mkdir()
+    existing = target_dir / "2024-01-01_Test.docx"
+    existing.write_bytes(b"existing Word document")
+
+    def convert(path, workdir):
+        assert path.read_bytes() == docx_bytes
+        rendered = workdir / "Invoice.pdf"
+        rendered.write_bytes(b"%PDF-temporary")
+        return rendered
+
+    with (
+        patch("src.pipeline.convert_docx_to_pdf", side_effect=convert),
+        patch("src.pipeline.has_text", return_value=True),
+        patch("src.pipeline.extract_text", return_value="Invoice") as extract,
+        patch("src.pipeline.generate_preview", return_value=b"jpeg"),
+        patch("src.pipeline.analyze_with_llm", return_value=mock_metadata),
+    ):
+        await process_file(source, mock_settings, mock_notifier, {})
+
+    assert existing.read_bytes() == b"existing Word document"
+    assert (target_dir / "2024-01-01_Test_1.docx").read_bytes() == docx_bytes
+    rendered = extract.call_args.args[0]
+    assert rendered.suffix == ".pdf"
+    assert not rendered.exists()
+    mock_notifier.send_auto_filed.assert_awaited_once_with(
+        "2024-01-01_Test_1.docx", "Finance"
+    )
+    mock_notifier.send_error.assert_not_awaited()
 
 
 @pytest.mark.asyncio

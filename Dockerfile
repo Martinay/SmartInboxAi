@@ -15,6 +15,7 @@ LABEL description="Automatisierte Dokumentenverwaltung mit OCR, KI und ntfy-Bena
 #  - ghostscript, qpdf für OCRmyPDF
 #  - ocrmypdf als System-Tool
 #  - poppler-utils für pdf2image (pdfinfo, pdftoppm)
+#  - libreoffice-writer für DOCX-Vorschauen und Textextraktion
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
     tesseract-ocr-deu \
@@ -23,6 +24,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     qpdf \
     ocrmypdf \
     poppler-utils \
+    libreoffice-writer \
+    fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 # uv aus offiziellem Image kopieren

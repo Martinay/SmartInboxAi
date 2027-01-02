@@ -15,6 +15,7 @@ from pathlib import Path
 from src.models import DocumentMetadata
 
 logger = logging.getLogger("SmartInboxAI")
+SUPPORTED_EXTENSIONS = frozenset({".pdf", ".docx"})
 
 
 def scan_categories(
@@ -48,14 +49,14 @@ def scan_archive_summary(
     archive_path: Path,
     blacklist: set[str] | frozenset[str],
 ) -> tuple[list[str], int]:
-    """Return sorted relative categories and total PDF count in a single walk.
+    """Return sorted relative categories and total document count in a single walk.
 
     Avoids per-file ``stat()`` calls and skips blacklisted/hidden subtrees.
     """
     categories: list[str] = []
-    pdf_count = 0
+    document_count = 0
     if not archive_path.exists():
-        return categories, pdf_count
+        return categories, document_count
 
     for dirpath, dirnames, filenames in os.walk(archive_path):
         dirnames[:] = [
@@ -67,11 +68,11 @@ def scan_archive_summary(
             categories.append(Path(rel).as_posix())
 
         for fname in filenames:
-            if not fname.startswith(".") and fname.lower().endswith(".pdf"):
-                pdf_count += 1
+            if not fname.startswith((".", "~$")) and Path(fname).suffix.lower() in SUPPORTED_EXTENSIONS:
+                document_count += 1
 
     categories.sort()
-    return categories, pdf_count
+    return categories, document_count
 
 
 def normalize_category_path(
@@ -117,8 +118,12 @@ def normalize_category_path(
     return rel, resolved
 
 
-def sanitize_pdf_filename(filename: str) -> str:
-    """Validate and sanitise a single PDF filename (no path separators)."""
+def sanitize_document_filename(filename: str, extension: str = ".pdf") -> str:
+    """Validate a filename and retain the expected document format."""
+    extension = extension.lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        raise ValueError("Unsupported document format.")
+
     if "\x00" in filename:
         raise ValueError("Invalid filename: null byte is not allowed.")
 
@@ -126,8 +131,11 @@ def sanitize_pdf_filename(filename: str) -> str:
     if not name or "/" in name or "\\" in name:
         raise ValueError("Filename must be a single name without path separators.")
 
-    if name.lower().endswith(".pdf"):
-        stem = name[:-4]
+    suffix = Path(name).suffix.lower()
+    if suffix in SUPPORTED_EXTENSIONS:
+        if suffix != extension:
+            raise ValueError("Renaming cannot change the document format.")
+        stem = name[:-len(suffix)]
     else:
         stem = name
 
@@ -144,7 +152,12 @@ def sanitize_pdf_filename(filename: str) -> str:
     if not cleaned:
         raise ValueError("Filename must contain at least one valid character.")
 
-    return f"{cleaned}.pdf"
+    return f"{cleaned}{extension}"
+
+
+def sanitize_pdf_filename(filename: str) -> str:
+    """Validate and sanitise a single PDF filename."""
+    return sanitize_document_filename(filename)
 
 
 def resolve_safe_file(base_dir: Path, rel_path: str) -> Path:
@@ -167,7 +180,7 @@ def scan_archive_files(
     archive_path: Path,
     blacklist: set[str] | frozenset[str],
 ) -> list[dict]:
-    """List all PDF files under *archive_path*, newest first."""
+    """List supported documents under *archive_path*, newest first."""
     results: list[dict] = []
     if not archive_path.exists():
         return results
@@ -181,7 +194,7 @@ def scan_archive_files(
         category = "" if rel_dir == "." else Path(rel_dir).as_posix()
 
         for fname in filenames:
-            if fname.startswith(".") or not fname.lower().endswith(".pdf"):
+            if fname.startswith((".", "~$")) or Path(fname).suffix.lower() not in SUPPORTED_EXTENSIONS:
                 continue
             full_path = Path(dirpath) / fname
             try:
@@ -207,8 +220,15 @@ def scan_archive_files(
     return results
 
 
+def error_log_path(document_path: Path) -> Path:
+    """Use separate logs for PDF and DOCX documents with the same stem."""
+    if document_path.suffix.lower() == ".pdf":
+        return document_path.with_suffix(".log")
+    return document_path.with_suffix(document_path.suffix + ".log")
+
+
 def scan_error_files(error_path: Path) -> list[dict]:
-    """List all PDF files in *error_path* with sibling ``.log`` details."""
+    """List supported documents in *error_path* with sibling log details."""
     results: list[dict] = []
     if not error_path.exists():
         return results
@@ -216,14 +236,14 @@ def scan_error_files(error_path: Path) -> list[dict]:
     for entry in error_path.iterdir():
         if not entry.is_file() or entry.name.startswith("."):
             continue
-        if entry.suffix.lower() != ".pdf":
+        if entry.suffix.lower() not in SUPPORTED_EXTENSIONS:
             continue
         try:
             stat = entry.stat()
         except OSError:
             continue
 
-        log_path = entry.with_suffix(".log")
+        log_path = error_log_path(entry)
         error_message = ""
         if log_path.is_file():
             try:
@@ -307,8 +327,8 @@ async def wait_for_stable_file(
     return False
 
 
-def build_new_filename(metadata: DocumentMetadata) -> str:
-    """Build ``{YYYY}-{MM}-{DD}_{Title}.pdf`` from *metadata*."""
+def build_new_filename(metadata: DocumentMetadata, extension: str = ".pdf") -> str:
+    """Build a dated filename from *metadata* with the document's extension."""
     def _clean_part(value: str) -> str:
         return "".join(c for c in value if c.isalnum())
 
@@ -318,7 +338,7 @@ def build_new_filename(metadata: DocumentMetadata) -> str:
     safe_title = "".join(
         c if c.isalnum() or c == "_" else "_" for c in metadata.title
     ).strip("_") or "Document"
-    return f"{year}-{month}-{day}_{safe_title}.pdf"
+    return f"{year}-{month}-{day}_{safe_title}{extension.lower()}"
 
 
 def move_file(src: Path, dest_dir: Path, filename: str) -> Path:
@@ -344,10 +364,10 @@ def move_file(src: Path, dest_dir: Path, filename: str) -> Path:
 
     dest = dest_dir / filename
 
+    stem, suffix = dest.stem, dest.suffix
     counter = 1
     while dest.exists():
-        stem = dest.stem
-        dest = dest_dir / f"{stem}_{counter}.pdf"
+        dest = dest_dir / f"{stem}_{counter}{suffix}"
         counter += 1
 
     shutil.move(str(src), str(dest))

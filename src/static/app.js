@@ -665,7 +665,7 @@ function renderProcessingBanner(inboxFiles) {
   }
   const names = inboxFiles.map((f) => f.filename).slice(0, 3).join(", ");
   const extra = inboxFiles.length > 3 ? ` +${inboxFiles.length - 3} more` : "";
-  $("processing-banner-text").textContent = `Processing ${inboxFiles.length} PDF(s) in Inbox: ${names}${extra}`;
+  $("processing-banner-text").textContent = `Processing ${inboxFiles.length} document(s) in Inbox: ${names}${extra}`;
   banner.hidden = false;
 }
 
@@ -686,7 +686,7 @@ function buildThumbnail(source, relPath, filename) {
     img.remove();
     btn.append(
       el("div", { class: "thumb-fallback" }, [
-        el("span", { "aria-hidden": "true", text: "PDF" }),
+        el("span", { "aria-hidden": "true", text: filename.split(".").pop().toUpperCase() }),
         el("span", { text: "Open preview" }),
       ])
     );
@@ -847,7 +847,7 @@ function renderActivity(items) {
     container.replaceChildren(
       el("div", { class: "empty-state" }, [
         el("p", { class: "empty-state-title", text: "No activity yet" }),
-        el("p", { text: "Newly processed PDFs and your sorting decisions will appear here." }),
+        el("p", { text: "Newly processed documents and your sorting decisions will appear here." }),
       ])
     );
     return;
@@ -926,7 +926,7 @@ function renderArchiveTable(files) {
     empty.hidden = false;
     empty.replaceChildren(
       el("p", { class: "empty-state-title", text: "No matching archive files" }),
-      el("p", { text: "Try clearing your search filter or upload a new PDF." })
+      el("p", { text: "Try clearing your search filter or upload a new document." })
     );
     return;
   }
@@ -1198,6 +1198,9 @@ function openPreviewDialog(ctx) {
   const url = buildFileUrl("/api/files/pdf", ctx.source, ctx.path);
   $("preview-iframe").src = url;
   $("preview-external-link").href = url;
+  const downloadLink = $("preview-download-link");
+  downloadLink.hidden = !ctx.filename.toLowerCase().endsWith(".docx");
+  downloadLink.href = buildFileUrl("/api/files/download", ctx.source, ctx.path);
 
   const correctBtn = $("preview-correct-btn");
   correctBtn.hidden = !(ctx.source === "archive" && ctx.canCorrect !== false);
@@ -1466,10 +1469,10 @@ function installModalHandlers() {
 
 async function uploadFiles(fileList) {
   const files = Array.from(fileList || []).filter((f) =>
-    f.name.toLowerCase().endsWith(".pdf")
+    /\.(pdf|docx)$/i.test(f.name)
   );
   if (!files.length) {
-    showToast("Please select one or more PDF files.", "error");
+    showToast("Please select one or more PDF or DOCX files.", "error");
     return;
   }
 
@@ -1485,7 +1488,7 @@ async function uploadFiles(fileList) {
         `/api/inbox/upload?filename=${encodeURIComponent(file.name)}`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/pdf" },
+          headers: { "Content-Type": "application/octet-stream" },
           body: buf,
         }
       );
@@ -1499,8 +1502,8 @@ async function uploadFiles(fileList) {
   if (uploaded > 0) {
     showToast(
       uploaded === 1
-        ? "Uploaded 1 PDF to Inbox. Processing will start shortly."
-        : `Uploaded ${uploaded} PDFs to Inbox. Processing will start shortly.`,
+        ? "Uploaded 1 document to Inbox. Processing will start shortly."
+        : `Uploaded ${uploaded} documents to Inbox. Processing will start shortly.`,
       "success"
     );
     await loadDashboard({ force: true });

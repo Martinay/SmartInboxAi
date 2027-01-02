@@ -1,12 +1,13 @@
 # SmartInboxAI
 
-Automated Document Management System (DMS) for NAS systems. Monitors an inbox folder for new PDFs, performs OCR, extracts metadata via AI, and automatically sorts documents – with a built-in Web UI, self-improving correction memory, and ntfy push notifications for manual decisions.
+Automated Document Management System (DMS) for NAS systems. Monitors an inbox folder for new PDF and DOCX documents, performs OCR when needed, extracts metadata via AI, and automatically sorts documents – with a built-in Web UI, self-improving correction memory, and ntfy push notifications for manual decisions.
 
 ## Features
 
-- **Web Frontend (Plain HTML, CSS & JS)** – Manage pending decisions, browse & search the archive, upload PDFs, inspect errors, and view/edit learned sorting rules directly at `http://localhost:8000`
+- **Web Frontend (Plain HTML, CSS & JS)** – Manage pending decisions, browse & search the archive, upload PDF and DOCX files, inspect errors, and view/edit learned sorting rules directly at `http://localhost:8000`
 - **Self-Improving File Correction** – Fix wrongly moved files in a couple of clicks; SmartInboxAI distills a reusable sorting rule and applies it to similar future documents
-- **Asynchronous File Monitoring** – Processes existing PDFs at startup and reacts to new PDFs in the inbox folder
+- **Asynchronous File Monitoring** – Processes existing PDF and DOCX files at startup and reacts to new documents in the inbox folder
+- **Microsoft Word Support** – Renders DOCX files with LibreOffice for text extraction and previews. Archives and downloads the original editable DOCX file.
 - **OCR (German & English)** – Recognizes text in scanned documents via OCRmyPDF
 - **AI-Powered Analysis** – Extracts date, title, and category using GPT-4o-mini (or any LiteLLM model)
 - **Dynamic Categories** – Automatically reads folder structure from the archive
@@ -100,14 +101,19 @@ docker compose up -d
 ## Workflow
 
 At startup, monitoring begins before the inbox is scanned recursively for existing
-PDFs (including `.PDF` files). Existing and newly arriving PDFs use the same
-processing pipeline and file-stability check. Non-PDF files and paths ignored by
+PDF and DOCX files (case-insensitive). Existing and newly arriving documents use the same
+processing pipeline and file-stability check. Other file formats and paths ignored by
 the watcher are skipped. Startup discoveries and overlapping watcher events are
 deduplicated while processing; delayed events for unchanged files are also ignored.
-Each PDF is processed in an independent asynchronous task.
+Each document is processed in an independent asynchronous task. Word files are
+rendered to temporary PDFs for OCR, text extraction and preview generation, and
+the original DOCX bytes are retained when renamed or moved.
 
 ```
-New PDF in /inbox
+New PDF or DOCX in /inbox
+       │
+       ▼
+  Render DOCX to temporary PDF
        │
        ▼
   Text exists? ──No──▶ OCR (eng+ger)
@@ -125,7 +131,7 @@ New PDF in /inbox
   LLM Analysis (gpt-4o-mini)
        │
        ▼
-  Rename File (YYYY-MM-DD_Title.pdf)
+  Rename File (YYYY-MM-DD_Title.pdf or .docx)
        │
         ├── Category exists ──▶ Auto-Move + ntfy ✅
         │

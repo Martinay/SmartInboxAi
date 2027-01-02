@@ -94,7 +94,7 @@ class ManualRuleRequest(BaseModel):
 
 
 class ErrorActionRequest(BaseModel):
-    """Payload for retrying, manually filing, or deleting an error PDF."""
+    """Payload for retrying, manually filing, or deleting an error document."""
 
     filename: str
     action: Literal["retry", "move", "delete"]

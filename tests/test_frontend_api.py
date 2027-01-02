@@ -235,6 +235,56 @@ def test_dashboard_returns_store_version_and_archive_count(mock_settings) -> Non
     assert data["categories"] == ["Bills"]
 
 
+def test_docx_upload_preview_and_lifecycle(mock_settings, docx_bytes) -> None:
+    client, _, _ = _make_app(mock_settings)
+    upload_url = "/api/inbox/upload?filename=Invoice.DOCX"
+    assert client.post(upload_url, headers=AUTH_HEADER, content=b"%PDF-1.7").status_code == 400
+    upload = client.post(upload_url, headers=AUTH_HEADER, content=docx_bytes)
+    assert upload.status_code == 200
+    assert upload.json()["filename"] == "Invoice.docx"
+    duplicate = client.post(upload_url, headers=AUTH_HEADER, content=docx_bytes)
+    assert duplicate.json()["filename"] == "Invoice_1.docx"
+
+    (mock_settings.inbox_dir / "Invoice.docx").rename(mock_settings.pending_dir / "Invoice.docx")
+    dashboard = client.get("/api/dashboard", headers=AUTH_HEADER).json()
+    assert dashboard["pending"][0]["filename"] == "Invoice.docx"
+
+    params = {"source": "pending", "path": "Invoice.docx"}
+    with patch("src.webhook.render_pdf", return_value=b"%PDF-preview"):
+        preview = client.get("/api/files/pdf", params=params, headers=AUTH_HEADER)
+    assert preview.content == b"%PDF-preview"
+    assert preview.headers["content-type"] == "application/pdf"
+    download = client.get("/api/files/download", params=params, headers=AUTH_HEADER)
+    assert download.content == docx_bytes
+    assert client.get("/api/files/download", params=params).status_code == 403
+
+    with patch("src.webhook.extract_text", return_value="Invoice"):
+        decision = client.post(
+            "/api/pending/Invoice.docx/decide", headers=AUTH_HEADER,
+            json={"action": "custom", "target_category": "Bills",
+                  "new_filename": "Renamed invoice", "learn": False},
+        )
+    assert decision.status_code == 200
+    assert decision.json()["filename"] == "Renamed_invoice.docx"
+    archive = client.get("/api/archive", headers=AUTH_HEADER).json()
+    assert archive["files"][0]["filename"] == "Renamed_invoice.docx"
+    assert client.get("/api/dashboard", headers=AUTH_HEADER).json()["counts"]["archive"] == 1
+
+    correction = client.post(
+        "/api/archive/correct", headers=AUTH_HEADER,
+        json={"current_category": "Bills", "filename": "Renamed_invoice.docx",
+              "target_category": "Office", "new_filename": "Invoice.pdf", "learn": False},
+    )
+    assert correction.status_code == 400
+    correction = client.post(
+        "/api/archive/correct", headers=AUTH_HEADER,
+        json={"current_category": "Bills", "filename": "Renamed_invoice.docx",
+              "target_category": "Office", "new_filename": "Invoice.docx", "learn": False},
+    )
+    assert correction.status_code == 200
+    assert (mock_settings.archive_dir / "Office" / "Invoice.docx").read_bytes() == docx_bytes
+
+
 @pytest.mark.asyncio
 async def test_sse_events_stream_updates_keepalive_and_close(
     mock_settings, monkeypatch

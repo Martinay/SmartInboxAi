@@ -6,10 +6,11 @@ Provides:
 - ``GET /`` and ``/static/*`` — plain HTML/CSS/JS web frontend
 - ``/api/*`` — authenticated REST endpoints for decisions, archive browsing,
   correcting wrongly filed documents, learning rule management, error recovery,
-  PDF upload, and inline PDF / JPEG previews.
+  document upload, and inline PDF / JPEG previews.
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from zipfile import BadZipFile, ZipFile
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,11 +27,13 @@ from fastapi.staticfiles import StaticFiles
 
 from src.config import Settings
 from src.file_ops import (
+    SUPPORTED_EXTENSIONS,
+    error_log_path,
     move_file,
     normalize_category_path,
     remove_dir_if_empty,
     resolve_safe_file,
-    sanitize_pdf_filename,
+    sanitize_document_filename,
     scan_archive_files,
     scan_archive_summary,
     scan_categories,
@@ -43,7 +47,7 @@ from src.models import (
     ManualRuleRequest,
     PendingDecisionRequest,
 )
-from src.ocr import extract_text
+from src.ocr import extract_text, render_pdf
 from src.store import StateStore
 
 logger = logging.getLogger("SmartInboxAI")
@@ -351,7 +355,7 @@ def create_webhook_app(
         )
         category_set = set(categories)
 
-        # Merge in-memory pending_decisions with any orphan PDFs on disk.
+        # Merge in-memory pending_decisions with any orphan documents on disk.
         pending_items: list[dict[str, Any]] = []
         seen_pending: set[str] = set()
 
@@ -389,8 +393,8 @@ def create_webhook_app(
             ):
                 if (
                     not entry.is_file()
-                    or entry.name.startswith(".")
-                    or entry.suffix.lower() != ".pdf"
+                    or entry.name.startswith((".", "~$"))
+                    or entry.suffix.lower() not in SUPPORTED_EXTENSIONS
                     or entry.name in seen_pending
                 ):
                     continue
@@ -415,8 +419,8 @@ def create_webhook_app(
             for entry in settings.inbox_dir.rglob("*"):
                 if (
                     not entry.is_file()
-                    or entry.name.startswith(".")
-                    or entry.suffix.lower() != ".pdf"
+                    or entry.name.startswith((".", "~$"))
+                    or entry.suffix.lower() not in SUPPORTED_EXTENSIONS
                 ):
                     continue
                 try:
@@ -576,7 +580,7 @@ def create_webhook_app(
                 settings.blacklist,
             )
             final_filename = (
-                sanitize_pdf_filename(payload.new_filename)
+                sanitize_document_filename(payload.new_filename, pending_file.suffix)
                 if payload.new_filename and payload.new_filename.strip()
                 else filename
             )
@@ -659,13 +663,16 @@ def create_webhook_app(
                 settings.blacklist,
                 allow_empty=False,
             )
-            safe_current_name = sanitize_pdf_filename(payload.filename)
+            extension = Path(payload.filename).suffix.lower()
+            safe_current_name = sanitize_document_filename(
+                payload.filename, extension if extension in SUPPORTED_EXTENSIONS else ".pdf"
+            )
             # Use raw filename on disk if it contains characters our sanitizer would alter.
             src_path = resolve_safe_file(current_dir, payload.filename.strip())
             if not src_path.is_file():
                 src_path = resolve_safe_file(current_dir, safe_current_name)
             final_filename = (
-                sanitize_pdf_filename(payload.new_filename)
+                sanitize_document_filename(payload.new_filename, src_path.suffix)
                 if payload.new_filename and payload.new_filename.strip()
                 else src_path.name
             )
@@ -823,7 +830,7 @@ def create_webhook_app(
         if not err_file.is_file():
             raise HTTPException(status_code=404, detail="Error file not found.")
 
-        log_path = err_file.with_suffix(".log")
+        log_path = error_log_path(err_file)
 
         if payload.action == "retry":
             dest = move_file(err_file, settings.inbox_dir, err_file.name)
@@ -871,36 +878,44 @@ def create_webhook_app(
         return {"status": "deleted", "message": f"Deleted {err_file.name}."}
 
     # ------------------------------------------------------------------
-    # Raw binary PDF upload (no python-multipart dependency required)
+    # Raw binary document upload (no python-multipart dependency required)
     # ------------------------------------------------------------------
 
     @app.post("/api/inbox/upload", dependencies=[Depends(require_auth)])
-    async def upload_pdf(
+    async def upload_document(
         request: Request,
-        filename: str = Query(..., description="Original PDF filename"),
+        filename: str = Query(..., description="Original document filename"),
     ) -> dict[str, Any]:
         try:
-            safe_name = sanitize_pdf_filename(filename)
+            extension = Path(filename.strip()).suffix.lower() or ".pdf"
+            safe_name = sanitize_document_filename(filename, extension)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
         body = await request.body()
         if not body:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        if not body.startswith(b"%PDF-"):
+        if extension == ".pdf" and not body.startswith(b"%PDF-"):
             raise HTTPException(
                 status_code=400, detail="Only valid PDF files are supported."
             )
+        if extension == ".docx":
+            try:
+                with ZipFile(io.BytesIO(body)) as package:
+                    if not {"[Content_Types].xml", "word/document.xml"}.issubset(package.namelist()):
+                        raise BadZipFile("Missing Word document parts")
+            except BadZipFile:
+                raise HTTPException(status_code=400, detail="Invalid DOCX file.")
 
         settings.inbox_dir.mkdir(parents=True, exist_ok=True)
         dest = settings.inbox_dir / safe_name
         counter = 1
         while dest.exists():
             stem = Path(safe_name).stem
-            dest = settings.inbox_dir / f"{stem}_{counter}.pdf"
+            dest = settings.inbox_dir / f"{stem}_{counter}{extension}"
             counter += 1
 
-        tmp_path = dest.with_suffix(".pdf.uploading")
+        tmp_path = dest.with_suffix(extension + ".uploading")
         tmp_path.write_bytes(body)
         os.replace(str(tmp_path), str(dest))
         state_store.notify_change("inbox")
@@ -949,12 +964,29 @@ def create_webhook_app(
     async def get_file_pdf(
         source: Literal["pending", "archive", "error"] = Query(...),
         path: str = Query(...),
-    ) -> FileResponse:
+    ) -> Response:
         pdf_path = _resolve_source_file(source, path)
+        if pdf_path.suffix.lower() == ".docx":
+            try:
+                content = await asyncio.to_thread(render_pdf, pdf_path)
+            except Exception as exc:
+                logger.warning("Cannot render %s: %s", pdf_path.name, exc)
+                raise HTTPException(status_code=404, detail="Preview unavailable.")
+            return Response(content=content, media_type="application/pdf")
         return FileResponse(
             pdf_path,
             media_type="application/pdf",
             headers={"Content-Disposition": f'inline; filename="{pdf_path.name}"'},
         )
+
+    @app.get("/api/files/download", dependencies=[Depends(require_auth)])
+    async def download_document(
+        source: Literal["pending", "archive", "error"] = Query(...),
+        path: str = Query(...),
+    ) -> FileResponse:
+        document = _resolve_source_file(source, path)
+        if document.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return FileResponse(document, filename=document.name)
 
     return app

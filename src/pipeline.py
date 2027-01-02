@@ -1,16 +1,19 @@
 """Document processing pipeline.
 
-Orchestrates the full lifecycle of a single PDF:
+Orchestrates the full lifecycle of a single PDF or DOCX:
 stability check → OCR → text extraction → preview → category scan →
 LLM analysis → rename → route (auto-file or ask user).
 """
 
+import asyncio
 import logging
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from src.config import Settings
 from src.file_ops import (
     build_new_filename,
+    error_log_path,
     move_file,
     normalize_category_path,
     scan_categories,
@@ -18,7 +21,7 @@ from src.file_ops import (
 )
 from src.llm import analyze_with_llm
 from src.models import DocumentMetadata
-from src.ocr import extract_text, generate_preview, has_text, run_ocr
+from src.ocr import convert_docx_to_pdf, extract_text, generate_preview, has_text, run_ocr
 from src.notifier import NtfyNotifier
 from src.store import StateStore
 
@@ -33,7 +36,7 @@ async def process_file(
     *,
     store: StateStore | None = None,
 ) -> None:
-    """Full processing pipeline for a single PDF file.
+    """Full processing pipeline for a single document.
 
     All dependencies are passed as parameters so the function can be
     tested with mocks.
@@ -57,22 +60,29 @@ async def process_file(
         # Move to pending directory immediately
         pdf_path = move_file(pdf_path, settings.pending_dir, pdf_path.name)
 
-        # 2. Check for text and OCR if needed
-        if not has_text(pdf_path, max_pages=settings.max_text_pages):
-            logger.info("No text found in %s, starting OCR…", original_name)
-            await run_ocr(pdf_path)
-        else:
-            logger.info("Text already present in %s", original_name)
+        # 2–4. Render Word documents to a temporary PDF for analysis and previews.
+        with TemporaryDirectory() as workdir:
+            analysis_path = pdf_path
+            if pdf_path.suffix.lower() == ".docx":
+                analysis_path = await asyncio.to_thread(
+                    convert_docx_to_pdf, pdf_path, Path(workdir)
+                )
+            if not await asyncio.to_thread(
+                has_text, analysis_path, max_pages=settings.max_text_pages
+            ):
+                logger.info("No text found in %s, starting OCR…", original_name)
+                await run_ocr(analysis_path)
+            else:
+                logger.info("Text already present in %s", original_name)
 
-        # 3. Extract text
-        text = extract_text(pdf_path, max_pages=settings.max_text_pages)
-        if not text.strip():
-            raise RuntimeError(
-                f"No text extractable from {original_name} (even after OCR)."
+            text = await asyncio.to_thread(
+                extract_text, analysis_path, max_pages=settings.max_text_pages
             )
-
-        # 4. Generate preview in memory
-        preview_bytes = generate_preview(pdf_path)
+            if not text.strip():
+                raise RuntimeError(
+                    f"No text extractable from {original_name} (even after OCR)."
+                )
+            preview_bytes = await asyncio.to_thread(generate_preview, analysis_path)
 
         # 5. Scan current categories
         categories = scan_categories(settings.archive_dir, settings.blacklist)
@@ -98,7 +108,7 @@ async def process_file(
         metadata = await analyze_with_llm(text, categories, **llm_kwargs)
 
         # 7. Compute target filename (avoid overwriting existing files in pending/)
-        new_filename = build_new_filename(metadata)
+        new_filename = build_new_filename(metadata, pdf_path.suffix)
 
         # 8. Route: auto-file or ask user
         if not metadata.is_new_category:
@@ -173,7 +183,7 @@ async def process_file(
             if pdf_path.exists():
                 error_file_path = move_file(pdf_path, settings.error_dir, pdf_path.name)
                 error_filename = error_file_path.name
-                log_path = error_file_path.with_suffix(".log")
+                log_path = error_log_path(error_file_path)
                 log_path.write_text(f"Error processing {original_name}:\n{exc}", encoding="utf-8")
         except Exception as move_exc:
             logger.error("Could not move file to /error: %s", move_exc)

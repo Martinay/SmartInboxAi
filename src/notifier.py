@@ -145,7 +145,7 @@ class NtfyNotifier:
                 "X-Title": self._encode_header("Neues Dokument einordnen"),
                 "X-Tags": "page_facing_up",
                 "X-Message": self._encode_header(message.replace("\n", "\\n")),
-                "X-Filename": self._encode_header(filename.replace(".pdf", ".jpg")),
+                "X-Filename": self._encode_header(Path(filename).with_suffix(".jpg").name),
                 "X-Actions": self._encode_header(actions_header),
             }
 
