@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from src.models import DocumentMetadata
+from src.formats import is_valid_upload
+from src.ocr import extract_text, generate_preview, render_pdf
 from src.pipeline import process_file
 from src.notifier import NtfyNotifier
 
@@ -194,7 +196,7 @@ async def test_auto_file_rejects_traversal_category_to_error(
 
 
 @pytest.mark.skipif(
-    not shutil.which("libreoffice") or not shutil.which("pdftoppm"),
+    not (shutil.which("libreoffice") or shutil.which("soffice")) or not shutil.which("pdftoppm"),
     reason="LibreOffice and Poppler are required to render DOCX files",
 )
 @pytest.mark.parametrize("new_category", [False, True])
@@ -223,6 +225,39 @@ async def test_real_docx_processing(
     mock_notifier.send_error.assert_not_awaited()
 
 
+@pytest.mark.skipif(
+    not shutil.which("pdftoppm"),
+    reason="Poppler is required to render previews",
+)
+@pytest.mark.parametrize(
+    "office_document", [".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp"],
+    indirect=True,
+)
+async def test_real_office_processing(
+    mock_settings, mock_notifier, mock_metadata, office_document
+):
+    extension, content = office_document
+    source = mock_settings.inbox_dir / f"Invoice{extension.upper()}"
+    source.write_bytes(content)
+    assert is_valid_upload(content, extension)
+
+    with patch("src.pipeline.analyze_with_llm", return_value=mock_metadata) as llm:
+        await process_file(source, mock_settings, mock_notifier, {})
+
+    mock_notifier.send_error.assert_not_awaited()
+    text = llm.call_args.args[0]
+    assert "Invoice for office supplies" in text
+    assert "Amount 100 EUR" in text
+    name = f"2024-01-01_Test{extension}"
+    archived = mock_settings.archive_dir / "Finance" / name
+    assert archived.read_bytes() == content
+    mock_notifier.send_auto_filed.assert_awaited_once_with(name, "Finance")
+
+    assert "Invoice for office supplies" in extract_text(archived)
+    assert generate_preview(archived).startswith(b"\xff\xd8")
+    assert render_pdf(archived).startswith(b"%PDF-")
+
+
 async def test_docx_processing_preserves_original_and_handles_collisions(
     mock_settings, mock_notifier, mock_metadata, docx_bytes
 ):
@@ -240,7 +275,7 @@ async def test_docx_processing_preserves_original_and_handles_collisions(
         return rendered
 
     with (
-        patch("src.pipeline.convert_docx_to_pdf", side_effect=convert),
+        patch("src.pipeline.convert_office_to_pdf", side_effect=convert),
         patch("src.pipeline.has_text", return_value=True),
         patch("src.pipeline.extract_text", return_value="Invoice") as extract,
         patch("src.pipeline.generate_preview", return_value=b"jpeg"),

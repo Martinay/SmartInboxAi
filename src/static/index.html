@@ -37,7 +37,7 @@
       </div>
 
       <div class="header-actions">
-        <input type="file" id="pdf-file-input" class="visually-hidden" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple>
+        <input type="file" id="pdf-file-input" class="visually-hidden" accept=".pdf,.docx,.xlsx,.xls,.pptx,.ppt,.odt,.ods,.odp" multiple>
         <button type="button" id="upload-btn" class="btn btn-primary">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -89,7 +89,7 @@
     <!-- TAB 1: INBOX & DECISIONS -->
     <div role="tabpanel" id="panel-inbox" aria-labelledby="tab-inbox" data-panel="inbox">
       <div class="panel-inner">
-        <section id="drop-zone" class="drop-zone" aria-label="Upload PDF or DOCX documents">
+        <section id="drop-zone" class="drop-zone" aria-label="Upload PDF or Office documents">
           <div class="drop-zone-content">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
@@ -98,7 +98,7 @@
               <line x1="9" y1="15" x2="15" y2="15"/>
             </svg>
             <p class="drop-zone-text">
-              <strong>Drop PDFs or DOCX files here</strong> or use <button type="button" class="link-btn" id="drop-upload-trigger">Choose files</button> to send them straight to the OCR &amp; AI pipeline.
+              <strong>Drop PDFs or Office files here</strong> or <button type="button" class="link-btn" id="drop-upload-trigger">choose files</button> (Word, Excel, PowerPoint, or OpenDocument).
             </p>
           </div>
           <span id="upload-progress-label" class="upload-progress-label" hidden></span>
@@ -322,7 +322,7 @@
         <div class="preview-header-actions">
           <button type="button" id="preview-correct-btn" class="btn btn-primary" hidden>Correct Folder</button>
           <a id="preview-external-link" class="btn btn-secondary" href="#" target="_blank" rel="noopener">Open PDF</a>
-          <a id="preview-download-link" class="btn btn-secondary" href="#" hidden>Download DOCX</a>
+          <a id="preview-download-link" class="btn btn-secondary" href="#" hidden>Download original</a>
           <button type="button" class="btn btn-ghost btn-icon dialog-close-btn" data-close-dialog="preview-dialog" aria-label="Close preview">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="18" y1="6" x2="6" y2="18"/>

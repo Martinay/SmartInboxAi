@@ -10,7 +10,6 @@ Provides:
 """
 
 import asyncio
-import io
 import json
 import logging
 import os
@@ -18,7 +17,6 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
-from zipfile import BadZipFile, ZipFile
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,7 +25,6 @@ from fastapi.staticfiles import StaticFiles
 
 from src.config import Settings
 from src.file_ops import (
-    SUPPORTED_EXTENSIONS,
     error_log_path,
     move_file,
     normalize_category_path,
@@ -39,6 +36,7 @@ from src.file_ops import (
     scan_categories,
     scan_error_files,
 )
+from src.formats import OFFICE_PDF_FILTERS, SUPPORTED_EXTENSIONS, is_valid_upload
 from src.llm import _build_fallback_rule, synthesize_correction_rule
 from src.models import (
     CorrectFileRequest,
@@ -895,17 +893,10 @@ def create_webhook_app(
         body = await request.body()
         if not body:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        if extension == ".pdf" and not body.startswith(b"%PDF-"):
+        if not is_valid_upload(body, extension):
             raise HTTPException(
-                status_code=400, detail="Only valid PDF files are supported."
+                status_code=400, detail=f"Invalid {extension[1:].upper()} file."
             )
-        if extension == ".docx":
-            try:
-                with ZipFile(io.BytesIO(body)) as package:
-                    if not {"[Content_Types].xml", "word/document.xml"}.issubset(package.namelist()):
-                        raise BadZipFile("Missing Word document parts")
-            except BadZipFile:
-                raise HTTPException(status_code=400, detail="Invalid DOCX file.")
 
         settings.inbox_dir.mkdir(parents=True, exist_ok=True)
         dest = settings.inbox_dir / safe_name
@@ -966,7 +957,7 @@ def create_webhook_app(
         path: str = Query(...),
     ) -> Response:
         pdf_path = _resolve_source_file(source, path)
-        if pdf_path.suffix.lower() == ".docx":
+        if pdf_path.suffix.lower() in OFFICE_PDF_FILTERS:
             try:
                 content = await asyncio.to_thread(render_pdf, pdf_path)
             except Exception as exc:

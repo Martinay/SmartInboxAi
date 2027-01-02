@@ -17,39 +17,43 @@ from tempfile import TemporaryDirectory
 from pdf2image import convert_from_path
 from pypdf import PdfReader
 
+from src.formats import OFFICE_PDF_FILTERS
+
 logger = logging.getLogger("SmartInboxAI")
 
 
-def convert_docx_to_pdf(docx_path: Path, output_dir: Path) -> Path:
-    """Render a Word document using a private LibreOffice profile."""
+def convert_office_to_pdf(document_path: Path, output_dir: Path) -> Path:
+    """Render an Office document using a private LibreOffice profile."""
     output_dir = output_dir.resolve()
+    export_filter = OFFICE_PDF_FILTERS[document_path.suffix.lower()]
+    executable = shutil.which("libreoffice") or "soffice"
     result = subprocess.run(
         [
-            "libreoffice",
+            executable,
             f"-env:UserInstallation={(output_dir / 'profile').as_uri()}",
             "--headless",
-            "--convert-to", "pdf:writer_pdf_Export",
+            "--convert-to", f"pdf:{export_filter}",
             "--outdir", str(output_dir),
-            str(docx_path.resolve()),
+            str(document_path.resolve()),
         ],
         capture_output=True,
         text=True,
         timeout=120,
     )
-    pdf_path = output_dir / f"{docx_path.stem}.pdf"
+    pdf_path = output_dir / f"{document_path.stem}.pdf"
     if result.returncode or not pdf_path.is_file():
         raise RuntimeError(
-            f"Could not render {docx_path.name}: {result.stderr.strip() or result.stdout.strip()}"
+            f"Could not render {document_path.name}: {result.stderr.strip() or result.stdout.strip()}"
         )
     return pdf_path
 
 
 @contextmanager
 def pdf_view(document_path: Path):
-    """Yield a PDF for rendering or extracting text, cleaning up Word conversions."""
-    if document_path.suffix.lower() == ".docx":
+    """Yield a PDF for rendering or extracting text, cleaning up Office conversions."""
+    if document_path.suffix.lower() in OFFICE_PDF_FILTERS:
         with TemporaryDirectory() as workdir:
-            yield convert_docx_to_pdf(document_path, Path(workdir))
+            yield convert_office_to_pdf(document_path, Path(workdir))
     else:
         yield document_path
 
@@ -108,7 +112,7 @@ async def run_ocr(pdf_path: Path) -> Path:
 
 
 def extract_text(pdf_path: Path, max_pages: int = 3) -> str:
-    """Extract text from the first *max_pages* pages of a PDF or Word document."""
+    """Extract text from the first *max_pages* pages of a supported document."""
     text_parts: list[str] = []
 
     with pdf_view(pdf_path) as rendered_path:

@@ -138,12 +138,12 @@ The FastAPI server also serves a plain HTML/CSS/JS frontend at `GET /` (assets u
 
 - `GET /api/events` — authenticated Server-Sent Events (SSE) stream pushing `connected` and `update` events (replaces polling so idle open tabs cause no disk I/O or access-log writes)
 - `GET /api/dashboard` — counts, categories, pending decisions, inbox queue, recent activity, and errors
-- `GET /api/archive?q=&category=` — browse and filter archive PDFs and DOCX documents
+- `GET /api/archive?q=&category=` — browse and filter supported documents
 - `POST /api/pending/{filename}/decide` — resolve a pending document (`create`, `alt1`, `alt2`, `custom`, `reject`) with optional rename and learning
 - `POST /api/archive/correct` — move/rename a wrongly filed document and optionally synthesize a learned rule
 - `GET /api/learning/rules`, `POST /api/learning/rules`, `DELETE /api/learning/rules/{rule_id}` — manage AI Memory rules
 - `POST /api/errors/action` — retry, manually file, or delete error documents
-- `POST /api/inbox/upload?filename=...` — raw binary PDF or DOCX upload into `/app/inbox`
+- `POST /api/inbox/upload?filename=...` — raw binary PDF or Office document upload into `/app/inbox`
 - `GET /api/files/preview?source=&path=` — cached/generated page-1 JPEG preview
-- `GET /api/files/pdf?source=&path=` — inline PDF stream or a PDF rendering of a DOCX document
+- `GET /api/files/pdf?source=&path=` — inline PDF stream or a PDF rendering of an Office document
 - `GET /api/files/download?source=&path=` — download the source document in its original format

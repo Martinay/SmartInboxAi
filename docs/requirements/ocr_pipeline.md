@@ -2,11 +2,11 @@
 
 ## Processing Steps
 
-Each PDF or DOCX entering `/app/inbox` goes through this pipeline (as an async task):
+Each supported document entering `/app/inbox` goes through this pipeline (as an async task). Supported extensions are PDF, DOCX, XLS, XLSX, PPT, PPTX, ODT, ODS, and ODP (case-insensitive).
 
 1. **Stability check** – Poll file size every 3s, require 3 consecutive identical readings before proceeding. Prevents processing partially-written files from NAS transfers.
 
-   DOCX files are rendered by headless LibreOffice into a temporary PDF using an isolated profile. All analysis and OCR operate on that rendering. The editable Word file is retained for filing, downloads, and error recovery.
+   Office files are rendered by headless LibreOffice (Writer, Calc, or Impress) into a temporary PDF using an isolated profile. All analysis and OCR operate on that rendering, including spreadsheet print pages and presentation slides. The editable source file is retained for filing, downloads, and error recovery.
 
 2. **Text detection** – `pypdf.PdfReader` checks the first 3 pages for extractable text.
 
@@ -14,7 +14,7 @@ Each PDF or DOCX entering `/app/inbox` goes through this pipeline (as an async t
    ```
    ocrmypdf -l eng+deu --skip-text <input> <output>
    ```
-   `--skip-text` preserves existing text layers. The OCR'd file replaces the input PDF in-place (the temporary rendering for DOCX).
+   `--skip-text` preserves existing text layers. The OCR'd file replaces the input PDF in-place (the temporary rendering for Office files).
 
 4. **Text extraction** – `pypdf` reads text from the first 3 pages (configurable via `MAX_TEXT_PAGES`). The text is truncated to 4000 chars before sending to the LLM.
 
@@ -24,7 +24,7 @@ Each PDF or DOCX entering `/app/inbox` goes through this pipeline (as an async t
 
 7. **LLM analysis** – See `llm_logic.md`.
 
-8. **Rename** – File is renamed to `{YYYY}-{MM}-{DD}_{Title}.pdf` or `{YYYY}-{MM}-{DD}_{Title}.docx`, depending on its original format. Title is sanitized (alphanumeric + underscores only).
+8. **Rename** – File is renamed to `{YYYY}-{MM}-{DD}_{Title}{extension}`, keeping its original format. Title is sanitized (alphanumeric + underscores only).
 
 9. **Route** – Based on `is_new_category`:
    - `false` → move directly to `/app/archive/{suggested_category}/`, send ✅ text notification

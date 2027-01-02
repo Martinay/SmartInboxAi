@@ -11,6 +11,9 @@ from src.watcher import watch_inbox
 
 @pytest.mark.parametrize("files", [[], ["old.pdf", "nested/UPPER.PDF"],
                                     ["old.docx", "nested/UPPER.DOCX", "~$old.docx"],
+                                    ["budget.XLS", "budget.xlsx", "~$budget.xlsx",
+                                     "slides.PPT", "slides.pptx", "letter.odt",
+                                     "table.ods", "slides.odp", ".~lock.letter.odt#"],
                                     ["notes.txt", "image.jpg", "fake.pdf/notes.txt",
                                      ".git/ignored.pdf", "flycheck_ignore.pdf"]])
 async def test_startup_discovery(mock_settings, monkeypatch, files):
@@ -31,7 +34,9 @@ async def test_startup_discovery(mock_settings, monkeypatch, files):
     notifier, pending = object(), {}
     await watch_inbox(mock_settings, notifier, pending, asyncio.Event())
     expected = {mock_settings.inbox_dir / name for name in files
-                if name in {"old.pdf", "nested/UPPER.PDF", "old.docx", "nested/UPPER.DOCX"}}
+                if name in {"old.pdf", "nested/UPPER.PDF", "old.docx", "nested/UPPER.DOCX",
+                            "budget.XLS", "budget.xlsx", "slides.PPT", "slides.pptx",
+                            "letter.odt", "table.ods", "slides.odp"}}
     assert {call.args[0] for call in process.call_args_list} == expected
     for call in process.call_args_list:
         assert call.args[1:] == (mock_settings, notifier, pending)
@@ -40,7 +45,7 @@ async def test_startup_discovery(mock_settings, monkeypatch, files):
 async def test_startup_overlap_and_arrivals(mock_settings, monkeypatch):
     old = mock_settings.inbox_dir / "old.pdf"
     old.write_bytes(b"test")
-    arrival = mock_settings.inbox_dir / "arrival.DOCX"
+    arrival = mock_settings.inbox_dir / "arrival.XLSX"
     later = mock_settings.inbox_dir / "later.pdf"
     release = asyncio.Event()
     started = asyncio.Event()

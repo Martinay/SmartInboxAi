@@ -235,54 +235,70 @@ def test_dashboard_returns_store_version_and_archive_count(mock_settings) -> Non
     assert data["categories"] == ["Bills"]
 
 
-def test_docx_upload_preview_and_lifecycle(mock_settings, docx_bytes) -> None:
+@pytest.mark.parametrize(
+    "office_document", [".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp"],
+    indirect=True,
+)
+def test_office_upload_preview_and_lifecycle(mock_settings, office_document) -> None:
     client, _, _ = _make_app(mock_settings)
-    upload_url = "/api/inbox/upload?filename=Invoice.DOCX"
+    extension, content = office_document
+    filename = f"Invoice{extension}"
+    renamed = f"Renamed_invoice{extension}"
+    upload_url = f"/api/inbox/upload?filename=Invoice{extension.upper()}"
     assert client.post(upload_url, headers=AUTH_HEADER, content=b"%PDF-1.7").status_code == 400
-    upload = client.post(upload_url, headers=AUTH_HEADER, content=docx_bytes)
+    upload = client.post(upload_url, headers=AUTH_HEADER, content=content)
     assert upload.status_code == 200
-    assert upload.json()["filename"] == "Invoice.docx"
-    duplicate = client.post(upload_url, headers=AUTH_HEADER, content=docx_bytes)
-    assert duplicate.json()["filename"] == "Invoice_1.docx"
+    assert upload.json()["filename"] == filename
+    duplicate = client.post(upload_url, headers=AUTH_HEADER, content=content)
+    assert duplicate.json()["filename"] == f"Invoice_1{extension}"
 
-    (mock_settings.inbox_dir / "Invoice.docx").rename(mock_settings.pending_dir / "Invoice.docx")
+    (mock_settings.inbox_dir / filename).rename(mock_settings.pending_dir / filename)
     dashboard = client.get("/api/dashboard", headers=AUTH_HEADER).json()
-    assert dashboard["pending"][0]["filename"] == "Invoice.docx"
+    assert dashboard["pending"][0]["filename"] == filename
 
-    params = {"source": "pending", "path": "Invoice.docx"}
+    params = {"source": "pending", "path": filename}
     with patch("src.webhook.render_pdf", return_value=b"%PDF-preview"):
         preview = client.get("/api/files/pdf", params=params, headers=AUTH_HEADER)
     assert preview.content == b"%PDF-preview"
     assert preview.headers["content-type"] == "application/pdf"
     download = client.get("/api/files/download", params=params, headers=AUTH_HEADER)
-    assert download.content == docx_bytes
+    assert download.content == content
     assert client.get("/api/files/download", params=params).status_code == 403
 
     with patch("src.webhook.extract_text", return_value="Invoice"):
         decision = client.post(
-            "/api/pending/Invoice.docx/decide", headers=AUTH_HEADER,
+            f"/api/pending/{filename}/decide", headers=AUTH_HEADER,
             json={"action": "custom", "target_category": "Bills",
                   "new_filename": "Renamed invoice", "learn": False},
         )
     assert decision.status_code == 200
-    assert decision.json()["filename"] == "Renamed_invoice.docx"
+    assert decision.json()["filename"] == renamed
     archive = client.get("/api/archive", headers=AUTH_HEADER).json()
-    assert archive["files"][0]["filename"] == "Renamed_invoice.docx"
+    assert archive["files"][0]["filename"] == renamed
     assert client.get("/api/dashboard", headers=AUTH_HEADER).json()["counts"]["archive"] == 1
 
     correction = client.post(
         "/api/archive/correct", headers=AUTH_HEADER,
-        json={"current_category": "Bills", "filename": "Renamed_invoice.docx",
+        json={"current_category": "Bills", "filename": renamed,
               "target_category": "Office", "new_filename": "Invoice.pdf", "learn": False},
     )
     assert correction.status_code == 400
     correction = client.post(
         "/api/archive/correct", headers=AUTH_HEADER,
-        json={"current_category": "Bills", "filename": "Renamed_invoice.docx",
-              "target_category": "Office", "new_filename": "Invoice.docx", "learn": False},
+        json={"current_category": "Bills", "filename": renamed,
+              "target_category": "Office", "new_filename": filename, "learn": False},
     )
     assert correction.status_code == 200
-    assert (mock_settings.archive_dir / "Office" / "Invoice.docx").read_bytes() == docx_bytes
+    assert (mock_settings.archive_dir / "Office" / filename).read_bytes() == content
+
+    failed = mock_settings.error_dir / filename
+    failed.write_bytes(content)
+    assert client.get("/api/dashboard", headers=AUTH_HEADER).json()["errors"][0]["filename"] == filename
+    retry = client.post(
+        "/api/errors/action", headers=AUTH_HEADER, json={"filename": filename, "action": "retry"}
+    )
+    assert retry.status_code == 200
+    assert (mock_settings.inbox_dir / filename).read_bytes() == content
 
 
 @pytest.mark.asyncio

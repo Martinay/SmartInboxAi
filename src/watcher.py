@@ -12,7 +12,7 @@ from pathlib import Path
 from watchfiles import Change, DefaultFilter, awatch
 
 from src.config import Settings
-from src.file_ops import SUPPORTED_EXTENSIONS
+from src.formats import SUPPORTED_EXTENSIONS
 from src.models import DocumentMetadata
 from src.pipeline import process_file
 from src.notifier import NtfyNotifier

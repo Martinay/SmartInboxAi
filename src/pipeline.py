@@ -1,6 +1,6 @@
 """Document processing pipeline.
 
-Orchestrates the full lifecycle of a single PDF or DOCX:
+Orchestrates the full lifecycle of a supported document:
 stability check → OCR → text extraction → preview → category scan →
 LLM analysis → rename → route (auto-file or ask user).
 """
@@ -21,7 +21,8 @@ from src.file_ops import (
 )
 from src.llm import analyze_with_llm
 from src.models import DocumentMetadata
-from src.ocr import convert_docx_to_pdf, extract_text, generate_preview, has_text, run_ocr
+from src.formats import OFFICE_PDF_FILTERS
+from src.ocr import convert_office_to_pdf, extract_text, generate_preview, has_text, run_ocr
 from src.notifier import NtfyNotifier
 from src.store import StateStore
 
@@ -60,12 +61,12 @@ async def process_file(
         # Move to pending directory immediately
         pdf_path = move_file(pdf_path, settings.pending_dir, pdf_path.name)
 
-        # 2–4. Render Word documents to a temporary PDF for analysis and previews.
+        # 2–4. Render Office documents to a temporary PDF for analysis and previews.
         with TemporaryDirectory() as workdir:
             analysis_path = pdf_path
-            if pdf_path.suffix.lower() == ".docx":
+            if pdf_path.suffix.lower() in OFFICE_PDF_FILTERS:
                 analysis_path = await asyncio.to_thread(
-                    convert_docx_to_pdf, pdf_path, Path(workdir)
+                    convert_office_to_pdf, pdf_path, Path(workdir)
                 )
             if not await asyncio.to_thread(
                 has_text, analysis_path, max_pages=settings.max_text_pages

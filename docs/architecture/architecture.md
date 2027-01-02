@@ -51,10 +51,10 @@ docker-compose.yml   # Container definition with volume mounts + port
 asyncio.run(main)
   ├── uvicorn.Server (FastAPI on :8000)
   └── watchfiles.awatch(/app/inbox)
-        └── per PDF or DOCX → asyncio.create_task(process_file)
+        └── per supported document → asyncio.create_task(process_file)
 ```
 
-The uvicorn server and file watcher run concurrently via `asyncio.gather()`. Each incoming PDF or DOCX spawns an independent task so multiple files can be processed in parallel. The Docker image includes LibreOffice Writer for temporary PDF renderings of Word documents. The FastAPI server handles incoming action callbacks from ntfy push notifications.
+The uvicorn server and file watcher run concurrently via `asyncio.gather()`. Each incoming supported document spawns an independent task so multiple files can be processed in parallel. The Docker image includes LibreOffice Writer, Calc, and Impress for temporary PDF renderings of Office documents. The FastAPI server handles incoming action callbacks from ntfy push notifications.
 
 ```mermaid
 graph LR

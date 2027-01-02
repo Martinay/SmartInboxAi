@@ -12,10 +12,10 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from src.formats import SUPPORTED_EXTENSIONS
 from src.models import DocumentMetadata
 
 logger = logging.getLogger("SmartInboxAI")
-SUPPORTED_EXTENSIONS = frozenset({".pdf", ".docx"})
 
 
 def scan_categories(
@@ -221,7 +221,7 @@ def scan_archive_files(
 
 
 def error_log_path(document_path: Path) -> Path:
-    """Use separate logs for PDF and DOCX documents with the same stem."""
+    """Use separate logs for documents with the same stem and different formats."""
     if document_path.suffix.lower() == ".pdf":
         return document_path.with_suffix(".log")
     return document_path.with_suffix(document_path.suffix + ".log")

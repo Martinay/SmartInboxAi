@@ -1199,7 +1199,7 @@ function openPreviewDialog(ctx) {
   $("preview-iframe").src = url;
   $("preview-external-link").href = url;
   const downloadLink = $("preview-download-link");
-  downloadLink.hidden = !ctx.filename.toLowerCase().endsWith(".docx");
+  downloadLink.hidden = ctx.filename.toLowerCase().endsWith(".pdf");
   downloadLink.href = buildFileUrl("/api/files/download", ctx.source, ctx.path);
 
   const correctBtn = $("preview-correct-btn");
@@ -1469,10 +1469,10 @@ function installModalHandlers() {
 
 async function uploadFiles(fileList) {
   const files = Array.from(fileList || []).filter((f) =>
-    /\.(pdf|docx)$/i.test(f.name)
+    /\.(pdf|docx|xlsx|xls|pptx|ppt|odt|ods|odp)$/i.test(f.name)
   );
   if (!files.length) {
-    showToast("Please select one or more PDF or DOCX files.", "error");
+    showToast("Please select PDF, Word, Excel, PowerPoint, or OpenDocument files.", "error");
     return;
   }
 
